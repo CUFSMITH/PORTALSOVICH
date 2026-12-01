@@ -176,6 +176,16 @@
       border-color: #2459b3;
     }
 
+    .btn-sq-edit {
+      background: linear-gradient(to bottom, #fff8dc 0%, #f5d87a 100%);
+      border-color: #b58d22;
+      color: #5c4305;
+    }
+    .btn-sq-edit:hover {
+      background: #ffffff;
+      border-color: #b58d22;
+    }
+
     .btn-sq-danger {
       background: linear-gradient(to bottom, #f06a65 0%, #d42e27 100%);
       color: #ffffff;
@@ -275,6 +285,23 @@
       justify-content: center;
     }
 
+    /* MODAL PARA EDITAR PAGO DEL HISTORIAL */
+    #modalEditarHistorial {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(2px);
+      z-index: 99998;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+    }
+
+    .row-edit-flash td {
+      box-shadow: inset 0 0 0 2px #2766d8;
+    }
+
     #toastDescarga {
       display: none;
       position: fixed;
@@ -336,6 +363,65 @@
         <button onclick="cancelarDescargaEnCurso()" class="ios-btn text-xs py-1 px-2.5 rounded">Cancelar</button>
         <button onclick="enviarTokenAlBot()" class="ios-btn-blue text-xs py-1 px-3.5 font-bold rounded">Confirmar Token</button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL PARA EDITAR PAGO DEL HISTORIAL -->
+  <div id="modalEditarHistorial" onclick="if(event.target === this) cerrarModalEditarHistorial()">
+    <div class="ios-window w-full max-w-lg shadow-2xl">
+      <div class="ios-title-bar">
+        <span class="flex items-center gap-1.5 text-xs">
+          <span>✏️</span> <span>Editar Pago del Historial</span>
+        </span>
+        <button type="button" onclick="cerrarModalEditarHistorial()" class="btn-sq-micro" title="Cerrar">✕</button>
+      </div>
+      <form id="formEditarHistorial" onsubmit="guardarEdicionHistorial(event)" class="p-3 space-y-2.5 bg-[#f7f9fa] font-sans">
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="space-y-0.5">
+            <label for="editHistorialFecha" class="font-bold text-[11px] block text-gray-700">📅 Fecha:</label>
+            <div class="flex gap-1">
+              <input type="date" id="editHistorialFecha" class="font-mono text-xs px-2 py-1 bg-white w-full rounded" />
+              <button type="button" onclick="ponerFechaHoyModalEdicion()" class="ios-btn text-[10px] px-2 shrink-0" title="Poner fecha de hoy">Hoy</button>
+            </div>
+          </div>
+          <div class="space-y-0.5">
+            <label for="editHistorialLote" class="font-bold text-[11px] block text-gray-700">🏷️ Lote:</label>
+            <input type="text" id="editHistorialLote" class="font-mono text-xs font-bold text-blue-900 px-2 py-1 bg-white w-full rounded" placeholder="Ej: LOTE 1" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="space-y-0.5">
+            <label for="editHistorialCuit" class="font-bold text-[11px] block text-gray-700">🆔 CUIT:</label>
+            <input type="text" id="editHistorialCuit" class="font-mono text-xs px-2 py-1 bg-white w-full rounded" placeholder="Ej: 30709138398" />
+          </div>
+          <div class="space-y-0.5">
+            <label for="editHistorialCuenta" class="font-bold text-[11px] block text-gray-700">🏦 Cuenta (CTA):</label>
+            <input type="text" id="editHistorialCuenta" class="font-mono text-xs font-bold px-2 py-1 bg-white w-full rounded" placeholder="Ej: 288, 133-3, 615" />
+          </div>
+        </div>
+
+        <div class="space-y-0.5">
+          <label for="editHistorialBeneficiario" class="font-bold text-[11px] block text-gray-700">👤 Beneficiario:</label>
+          <input type="text" id="editHistorialBeneficiario" class="font-mono text-xs px-2 py-1 bg-white w-full rounded" placeholder="Nombre / Razón Social" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="space-y-0.5">
+            <label for="editHistorialImporte" class="font-bold text-[11px] block text-gray-700">💰 Importe:</label>
+            <input type="text" id="editHistorialImporte" class="font-mono text-xs font-bold text-green-700 px-2 py-1 bg-white w-full rounded" placeholder="Ej: 80.000,00" />
+          </div>
+          <div class="space-y-0.5">
+            <label for="editHistorialCbu" class="font-bold text-[11px] block text-gray-700">💳 CBU:</label>
+            <input type="text" id="editHistorialCbu" class="font-mono text-xs px-2 py-1 bg-white w-full rounded" placeholder="22 dígitos" />
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t border-gray-300">
+          <button type="button" onclick="cerrarModalEditarHistorial()" class="ios-btn text-xs py-1 px-3 rounded">Cancelar</button>
+          <button type="submit" class="ios-btn-green text-xs py-1 px-4 font-bold rounded">💾 Guardar Cambios</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -771,7 +857,7 @@
                   <th onclick="ordenarHistorial('importe')" class="col-right th-sortable" title="Ordenar por Importe">IMPORTE <span id="sortHistorial_importe" class="sort-indicator"></span></th>
                   <th onclick="ordenarHistorial('cbu')" class="th-sortable" title="Ordenar por CBU">CBU <span id="sortHistorial_cbu" class="sort-indicator"></span></th>
                   <th onclick="ordenarHistorial('cuenta')" class="text-center th-sortable" title="Ordenar por Cuenta">CTA <span id="sortHistorial_cuenta" class="sort-indicator"></span></th>
-                  <th class="text-center w-16">ACCIÓN</th>
+                  <th class="text-center w-24">ACCIÓN</th>
                 </tr>
               </thead>
               <tbody id="tableBodyHistorial">
@@ -834,6 +920,8 @@
     let ultimaRutaDescargada = "";
     let pollingTokenInterval = null;
     let tokenModalAbierto = false;
+    let idHistorialEnEdicion = null;
+    let idHistorialRecienEditado = null;
 
     window.onload = function() {
       cargarDatosLocalStorage();
@@ -865,7 +953,9 @@
         try {
           const parsed = JSON.parse(guardado);
           lotesConsolidados = parsed.lotesConsolidados || [];
-          historialPagos = parsed.historialPagos || [];
+          historialPagos = (parsed.historialPagos || []).map((h, idx) => (
+            h && h.id !== undefined && h.id !== null ? h : { ...h, id: Date.now() + idx + Math.random() }
+          ));
           contadorLotes = parsed.contadorLotes || 1;
           contadorManuales = parsed.contadorManuales || 1;
           contadorGalicia = parsed.contadorGalicia || 1;
@@ -1977,6 +2067,126 @@ async function enviarTokenAlBot() {
       document.getElementById('toastDescarga').style.display = "none";
     }
 
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function escapeJsAttr(str) {
+      return escapeHtml(String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+    }
+
+    function convertirFechaHistorialAISO(fechaStr) {
+      if (!fechaStr || !fechaStr.includes('/')) return '';
+      const partes = fechaStr.trim().split('/');
+      if (partes.length < 3) return '';
+      const dia = partes[0].padStart(2, '0');
+      const mes = partes[1].padStart(2, '0');
+      let anio = parseInt(partes[2], 10);
+      if (isNaN(anio)) return '';
+      if (anio < 100) anio += 2000;
+      return `${anio}-${mes}-${dia}`;
+    }
+
+    function convertirISOAFechaHistorial(isoStr) {
+      if (!isoStr || !isoStr.includes('-')) return '';
+      const partes = isoStr.trim().split('-');
+      if (partes.length !== 3) return '';
+      const anio = partes[0].slice(-2);
+      const mes = partes[1].padStart(2, '0');
+      const dia = partes[2].padStart(2, '0');
+      return `${dia}/${mes}/${anio}`;
+    }
+
+    function ponerFechaHoyModalEdicion() {
+      const hoy = new Date();
+      const yyyy = hoy.getFullYear();
+      const mm = String(hoy.getMonth() + 1).padStart(2, '0');
+      const dd = String(hoy.getDate()).padStart(2, '0');
+      document.getElementById('editHistorialFecha').value = `${yyyy}-${mm}-${dd}`;
+    }
+
+    function abrirModalEditarHistorial(id) {
+      const registro = historialPagos.find(item => String(item.id) === String(id));
+      if (!registro) return;
+
+      idHistorialEnEdicion = registro.id;
+      document.getElementById('editHistorialFecha').value = convertirFechaHistorialAISO(registro.fecha);
+      document.getElementById('editHistorialLote').value = registro.lote || '';
+      document.getElementById('editHistorialCuit').value = registro.cuit || '';
+      document.getElementById('editHistorialCuenta').value = registro.cuenta || '';
+      document.getElementById('editHistorialBeneficiario').value = registro.beneficiario || '';
+      document.getElementById('editHistorialImporte').value = registro.importe || '';
+      document.getElementById('editHistorialCbu').value = registro.cbu || '';
+
+      document.getElementById('modalEditarHistorial').style.display = 'flex';
+      document.getElementById('editHistorialLote').focus();
+    }
+
+    function cerrarModalEditarHistorial() {
+      idHistorialEnEdicion = null;
+      document.getElementById('modalEditarHistorial').style.display = 'none';
+    }
+
+    function guardarEdicionHistorial(event) {
+      event.preventDefault();
+      if (idHistorialEnEdicion === null) return;
+
+      const registro = historialPagos.find(item => String(item.id) === String(idHistorialEnEdicion));
+      if (!registro) {
+        cerrarModalEditarHistorial();
+        return;
+      }
+
+      const rawFechaISO = document.getElementById('editHistorialFecha').value;
+      const nuevaFecha = rawFechaISO ? convertirISOAFechaHistorial(rawFechaISO) : (registro.fecha || obtenerFechaFormatted());
+      const nuevoLote = document.getElementById('editHistorialLote').value.trim();
+      const nuevoCuit = document.getElementById('editHistorialCuit').value.trim();
+      const nuevaCuenta = document.getElementById('editHistorialCuenta').value.trim() || 'S/D';
+      const nuevoBeneficiario = document.getElementById('editHistorialBeneficiario').value.trim();
+      const rawImporte = document.getElementById('editHistorialImporte').value.trim();
+      const nuevoCbu = document.getElementById('editHistorialCbu').value.trim();
+
+      let importeFormateado = '0,00';
+      if (rawImporte) {
+        if (/^US\$/i.test(rawImporte)) {
+          importeFormateado = `US$ ${formatearMontoArgentina(rawImporte.replace(/^US\$/i, '').trim())}`;
+        } else {
+          importeFormateado = formatearMontoArgentina(rawImporte);
+        }
+      }
+
+      registro.fecha = nuevaFecha;
+      registro.lote = nuevoLote;
+      registro.cuit = nuevoCuit;
+      registro.cuenta = nuevaCuenta;
+      registro.beneficiario = nuevoBeneficiario;
+      registro.importe = importeFormateado;
+      registro.cbu = nuevoCbu;
+
+      idHistorialRecienEditado = registro.id;
+      cerrarModalEditarHistorial();
+      guardarDatosLocalStorage();
+      renderHistorial();
+
+      setTimeout(() => {
+        if (String(idHistorialRecienEditado) === String(registro.id)) {
+          idHistorialRecienEditado = null;
+          renderHistorial();
+        }
+      }, 1500);
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && idHistorialEnEdicion !== null) {
+        cerrarModalEditarHistorial();
+      }
+    });
+
     function renderHistorial() {
       actualizarIndicadoresOrdenHistorial();
       const tbody = document.getElementById('tableBodyHistorial');
@@ -2008,6 +2218,7 @@ async function enviarTokenAlBot() {
         fechaAnterior = item.fecha;
 
         const claseDivisoria = esNuevaFecha ? 'border-nueva-fecha' : '';
+        const claseEditado = (idHistorialRecienEditado !== null && String(idHistorialRecienEditado) === String(item.id)) ? 'row-edit-flash' : '';
         let displayImporte = item.importe.toString().startsWith('US$') ? item.importe : `$${item.importe}`;
 
         let ctaLimpia = (item.cuenta || "").toString().trim().toUpperCase();
@@ -2017,23 +2228,25 @@ async function enviarTokenAlBot() {
         const colorFondo = esGalicia ? '#ffe6d0' : '#eee2ff';
         const inlineBg = `style="background-color: ${colorFondo} !important;"`;
 
-        const loteEscaped = (item.lote || "").replace(/'/g, "\\'");
-        const fechaEscaped = (item.fecha || "").replace(/'/g, "\\'");
-        const cuitEscaped = (item.cuit || "").replace(/'/g, "\\'");
-        const beneficiarioEscaped = (item.beneficiario || "").replace(/'/g, "\\'");
+        const idEscaped = escapeJsAttr(item.id);
+        const loteEscaped = escapeJsAttr(item.lote || "");
+        const fechaEscaped = escapeJsAttr(item.fecha || "");
+        const cuitEscaped = escapeJsAttr(item.cuit || "");
+        const beneficiarioEscaped = escapeJsAttr(item.beneficiario || "");
 
         return `
-          <tr class="text-[10px] ${claseDivisoria}" ${inlineBg}>
-            <td class="font-bold" ${inlineBg}>${item.fecha}</td>
-            <td class="font-bold text-blue-900" ${inlineBg}>${item.lote}</td>
-            <td ${inlineBg}>${item.cuit}</td>
-            <td ${inlineBg}>${item.beneficiario}</td>
-            <td class="col-right font-bold text-green-700" ${inlineBg}>${displayImporte}</td>
-            <td class="text-[9px] text-gray-600" ${inlineBg}>${item.cbu}</td>
-            <td class="text-center font-bold" ${inlineBg}>${item.cuenta}</td>
-            <td class="text-center" ${inlineBg}>
+          <tr class="text-[10px] ${claseDivisoria} ${claseEditado}" ${inlineBg}>
+            <td class="font-bold" ${inlineBg}>${escapeHtml(item.fecha)}</td>
+            <td class="font-bold text-blue-900" ${inlineBg}>${escapeHtml(item.lote)}</td>
+            <td ${inlineBg}>${escapeHtml(item.cuit)}</td>
+            <td ${inlineBg}>${escapeHtml(item.beneficiario)}</td>
+            <td class="col-right font-bold text-green-700" ${inlineBg}>${escapeHtml(displayImporte)}</td>
+            <td class="text-[9px] text-gray-600" ${inlineBg}>${escapeHtml(item.cbu)}</td>
+            <td class="text-center font-bold" ${inlineBg}>${escapeHtml(item.cuenta)}</td>
+            <td class="text-center whitespace-nowrap" ${inlineBg}>
               <button onclick="dispararDescargaComprobante(this, '${loteEscaped}', '${fechaEscaped}', '${cuitEscaped}', '${beneficiarioEscaped}')" class="btn-sq-micro btn-sq-comprobante" title="Descargar comprobante en Interbanking">📑</button>
-              <button onclick="eliminarRegistroHistorial('${item.id}')" class="btn-sq-micro" title="Borrar registro histórico">🗑️</button>
+              <button onclick="abrirModalEditarHistorial('${idEscaped}')" class="btn-sq-micro btn-sq-edit" title="Editar datos del pago">✏️</button>
+              <button onclick="eliminarRegistroHistorial('${idEscaped}')" class="btn-sq-micro" title="Borrar registro histórico">🗑️</button>
             </td>
           </tr>
         `;
@@ -2050,7 +2263,7 @@ async function enviarTokenAlBot() {
 
     function eliminarRegistroHistorial(id) {
       if (confirm("¿Estás seguro de borrar este registro del historial?")) {
-        historialPagos = historialPagos.filter(item => item.id !== parseFloat(id) && item.id !== id);
+        historialPagos = historialPagos.filter(item => String(item.id) !== String(id));
         guardarDatosLocalStorage();
         renderHistorial();
       }
