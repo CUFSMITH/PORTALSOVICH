@@ -320,9 +320,55 @@
       from { transform: translateY(20px); opacity: 0; }
       to { transform: translateY(0); opacity: 1; }
     }
+
+    /* PANTALLA DE BLOQUEO CON CONTRASEÑA */
+    #pantallaBloqueoPortal {
+      position: fixed;
+      inset: 0;
+      z-index: 200000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background-color: #262c34;
+      background-image: radial-gradient(#343c47 15%, transparent 16%), radial-gradient(#343c47 15%, transparent 16%);
+      background-size: 10px 10px;
+      background-position: 0 0, 5px 5px;
+    }
   </style>
 </head>
 <body class="min-h-screen flex p-2 gap-0 overflow-hidden">
+
+  <!-- PANTALLA DE BLOQUEO CON CONTRASEÑA -->
+  <div id="pantallaBloqueoPortal">
+    <div class="ios-window w-full max-w-xs shadow-2xl">
+      <div class="ios-title-bar">
+        <span class="flex items-center gap-1.5 text-xs">
+          <span>🔒</span> <span>MEGA PORTAL ANIMAL</span>
+        </span>
+        <span class="text-[10px] text-gray-300 font-normal">Acceso Privado</span>
+      </div>
+      <form id="formClavePortal" onsubmit="verificarClavePortal(event)" class="p-4 space-y-3 bg-[#f7f9fa] font-sans">
+        <p class="text-[11px] text-gray-700 font-bold text-center">
+          Ingresá la contraseña para entrar al portal:
+        </p>
+        <div class="flex gap-1">
+          <input type="password" id="inputClavePortal" autocomplete="current-password" class="flex-1 font-mono text-xs px-2.5 py-1.5 bg-white rounded" placeholder="Contraseña..." autofocus />
+          <button type="button" onclick="toggleVerClavePortal()" id="btnVerClavePortal" class="ios-btn px-2 text-xs" title="Mostrar / ocultar contraseña">👁️</button>
+        </div>
+        <label class="flex items-center gap-1.5 text-[11px] text-gray-700 cursor-pointer select-none">
+          <input type="checkbox" id="chkRecordarPortal" class="rounded" />
+          <span>Recordar en esta PC</span>
+        </label>
+        <p id="msgErrorClavePortal" class="hidden text-[11px] text-red-700 font-bold text-center bg-red-50 border border-red-300 rounded py-1 px-2">
+          ❌ Contraseña incorrecta
+        </p>
+        <button type="submit" class="ios-btn-blue w-full py-1.5 text-xs font-bold uppercase rounded">
+          🔓 Ingresar
+        </button>
+      </form>
+    </div>
+  </div>
 
   <!-- MODAL DE PROGRESO CON BOTÓN CANCELAR -->
   <div id="modalProgresoDescarga" class="flex flex-col">
@@ -450,7 +496,10 @@
         <span>🏋🏿‍♂️</span>
         <span>MEGA PORTAL ANIMAL</span>
       </div>
-      <span class="text-[10px] text-gray-300 font-normal">iOS 6</span>
+      <div class="flex items-center gap-1.5">
+        <span class="text-[10px] text-gray-300 font-normal">iOS 6</span>
+        <button onclick="bloquearPortal()" class="btn-sq-micro" title="Bloquear portal (volver a pedir contraseña)">🔒</button>
+      </div>
     </div>
 
     <div class="flex-1 flex flex-col p-2 space-y-1.5 overflow-hidden bg-[#eef2f5]">
@@ -923,7 +972,129 @@
     let idHistorialEnEdicion = null;
     let idHistorialRecienEditado = null;
 
+    const PORTAL_AUTH_SALT = 'MPA_PORTAL_V1::';
+    const PORTAL_AUTH_HASH = '7ab0e31d012c97b29bdbbd21df759474f74ad38e00184c22688dce3d48ba7214';
+    const PORTAL_REMEMBER_KEY = 'megaPortalAnimalRememberHash';
+
+    function sha256FallbackHex(ascii) {
+      function rightRotate(v, amount) { return (v >>> amount) | (v << (32 - amount)); }
+      const bytes = new TextEncoder().encode(ascii);
+      const words = [];
+      for (let i = 0; i < bytes.length; i++) words[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
+      words[bytes.length >> 2] |= 0x80 << (24 - (bytes.length % 4) * 8);
+      const totalWords = (((bytes.length + 8) >> 6) + 1) * 16;
+      while (words.length < totalWords) words.push(0);
+      const bitLen = bytes.length * 8;
+      words[totalWords - 2] = Math.floor(bitLen / 0x100000000);
+      words[totalWords - 1] = bitLen >>> 0;
+
+      const K = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ];
+      let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+      const w = new Array(64);
+      for (let i = 0; i < words.length; i += 16) {
+        for (let j = 0; j < 16; j++) w[j] = words[i + j] || 0;
+        for (let j = 16; j < 64; j++) {
+          const s0 = rightRotate(w[j-15], 7) ^ rightRotate(w[j-15], 18) ^ (w[j-15] >>> 3);
+          const s1 = rightRotate(w[j-2], 17) ^ rightRotate(w[j-2], 19) ^ (w[j-2] >>> 10);
+          w[j] = (w[j-16] + s0 + w[j-7] + s1) >>> 0;
+        }
+        let [a, b, c, d, e, f, g, h] = H;
+        for (let j = 0; j < 64; j++) {
+          const S1 = rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25);
+          const ch = (e & f) ^ ((~e) & g);
+          const temp1 = (h + S1 + ch + K[j] + w[j]) >>> 0;
+          const S0 = rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (S0 + maj) >>> 0;
+          h = g; g = f; f = e; e = (d + temp1) >>> 0;
+          d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+        }
+        H = H.map((v, idx) => (v + [a, b, c, d, e, f, g, h][idx]) >>> 0);
+      }
+      return H.map(v => v.toString(16).padStart(8, '0')).join('');
+    }
+
+    async function calcularHashClavePortal(texto) {
+      const combinado = PORTAL_AUTH_SALT + texto;
+      if (window.crypto && window.crypto.subtle) {
+        try {
+          const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(combinado));
+          return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+        } catch (e) {}
+      }
+      return sha256FallbackHex(combinado);
+    }
+
+    function inicializarBloqueoPortal() {
+      const overlay = document.getElementById('pantallaBloqueoPortal');
+      if (!overlay) return;
+      if (localStorage.getItem(PORTAL_REMEMBER_KEY) === PORTAL_AUTH_HASH) {
+        overlay.style.display = 'none';
+      } else {
+        overlay.style.display = 'flex';
+        const inp = document.getElementById('inputClavePortal');
+        if (inp) setTimeout(() => inp.focus(), 50);
+      }
+    }
+
+    async function verificarClavePortal(event) {
+      event.preventDefault();
+      const inp = document.getElementById('inputClavePortal');
+      const errEl = document.getElementById('msgErrorClavePortal');
+      const chkRecordar = document.getElementById('chkRecordarPortal');
+      const hashIngresado = await calcularHashClavePortal(inp.value);
+
+      if (hashIngresado === PORTAL_AUTH_HASH) {
+        if (chkRecordar && chkRecordar.checked) {
+          localStorage.setItem(PORTAL_REMEMBER_KEY, PORTAL_AUTH_HASH);
+        } else {
+          localStorage.removeItem(PORTAL_REMEMBER_KEY);
+        }
+        errEl.classList.add('hidden');
+        inp.value = '';
+        document.getElementById('pantallaBloqueoPortal').style.display = 'none';
+      } else {
+        errEl.classList.remove('hidden');
+        inp.select();
+        inp.focus();
+      }
+    }
+
+    function toggleVerClavePortal() {
+      const inp = document.getElementById('inputClavePortal');
+      if (!inp) return;
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+      inp.focus();
+    }
+
+    function bloquearPortal() {
+      localStorage.removeItem(PORTAL_REMEMBER_KEY);
+      const inp = document.getElementById('inputClavePortal');
+      const errEl = document.getElementById('msgErrorClavePortal');
+      const chkRecordar = document.getElementById('chkRecordarPortal');
+      if (inp) {
+        inp.value = '';
+        inp.type = 'password';
+      }
+      if (errEl) errEl.classList.add('hidden');
+      if (chkRecordar) chkRecordar.checked = false;
+      document.getElementById('pantallaBloqueoPortal').style.display = 'flex';
+      if (inp) setTimeout(() => inp.focus(), 50);
+    }
+
+    inicializarBloqueoPortal();
+
     window.onload = function() {
+      inicializarBloqueoPortal();
       cargarDatosLocalStorage();
       const todayISO = fechaSeleccionada.toISOString().split('T')[0];
       document.getElementById('datePicker').value = todayISO;
