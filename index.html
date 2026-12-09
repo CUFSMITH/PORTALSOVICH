@@ -1902,11 +1902,13 @@
 
     // --- PROGRESO, CANCELACIÓN Y TOKEN DINÁMICO ---
     let intervaloProgreso = null;
+    let progresoRealActivo = false;
 
     function iniciarModalProgreso(beneficiario) {
       const modal = document.getElementById('modalProgresoDescarga');
+      progresoRealActivo = false;
       document.getElementById('progresoDetalleProveedor').textContent = beneficiario || "Proveedor";
-      document.getElementById('progresoEstadoTexto').textContent = "Conectando con Interbanking (SIB1)...";
+      document.getElementById('progresoEstadoTexto').textContent = "Conectando con el bot local (127.0.0.1:5000)...";
       document.getElementById('progresoBarraFill').style.width = "10%";
       document.getElementById('progresoPorcentaje').textContent = "10%";
       modal.style.display = "flex";
@@ -1914,6 +1916,7 @@
       let avance = 10;
       clearInterval(intervaloProgreso);
       intervaloProgreso = setInterval(() => {
+        if (progresoRealActivo) return;
         if (avance < 90) {
           avance += (avance < 50 ? 8 : 3);
           document.getElementById('progresoBarraFill').style.width = `${avance}%`;
@@ -1938,12 +1941,22 @@
           const resp = await fetch("http://127.0.0.1:5000/estado-bot");
           if (resp.ok) {
             const data = await resp.json();
+            if (data.estado_texto) {
+              progresoRealActivo = true;
+              document.getElementById('progresoEstadoTexto').textContent = data.estado_texto;
+            }
+            if (typeof data.progreso === 'number' && data.progreso > 0) {
+              progresoRealActivo = true;
+              const pct = Math.min(99, Math.max(5, data.progreso));
+              document.getElementById('progresoBarraFill').style.width = `${pct}%`;
+              document.getElementById('progresoPorcentaje').textContent = `${pct}%`;
+            }
             if (data.solicitando_token && !tokenModalAbierto) {
               mostrarModalToken();
             }
           }
         } catch (e) {}
-      }, 1200);
+      }, 1000);
     }
 
     function mostrarModalToken() {
@@ -1955,7 +1968,7 @@
       inp.focus();
     }
 
-async function enviarTokenAlBot() {
+    async function enviarTokenAlBot() {
       const token = document.getElementById('inputTokenInterbanking').value.trim();
       if (!token || token.length < 6) {
         return alert("Por favor ingresá los 6 dígitos del Token de Interbanking.");
@@ -1967,14 +1980,17 @@ async function enviarTokenAlBot() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token })
         });
-        
-        if (resp.ok) {
+        const resData = await resp.json().catch(() => ({}));
+
+        if (resp.ok && resData.success !== false) {
           document.getElementById('modalTokenInterbanking').style.display = "none";
           tokenModalAbierto = false;
           document.getElementById('progresoEstadoTexto').textContent = "Token enviado. Accediendo a Interbanking...";
+        } else {
+          alert(resData.message || resData.detail || "El bot no pudo aceptar el token en este momento.");
         }
       } catch (e) {
-        alert("Error al enviar el token al bot.");
+        alert("Error al enviar el token al bot (verificá que server_bot.py siga ejecutándose).");
       }
     }
 
@@ -1987,6 +2003,7 @@ async function enviarTokenAlBot() {
 
     function detenerTodoElFlujo() {
       tokenModalAbierto = false;
+      progresoRealActivo = false;
       clearInterval(intervaloProgreso);
       clearInterval(pollingTokenInterval);
       document.getElementById('modalProgresoDescarga').style.display = "none";
@@ -1997,6 +2014,7 @@ async function enviarTokenAlBot() {
       clearInterval(intervaloProgreso);
       clearInterval(pollingTokenInterval);
       tokenModalAbierto = false;
+      progresoRealActivo = false;
       document.getElementById('progresoBarraFill').style.width = "100%";
       document.getElementById('progresoPorcentaje').textContent = "100%";
       document.getElementById('progresoEstadoTexto').textContent = "¡Comprobante completado!";
@@ -2020,8 +2038,15 @@ async function enviarTokenAlBot() {
         });
 
         if (!respuesta.ok) {
-          const errData = await respuesta.json();
-          throw new Error(errData.detail || "Error en el bot");
+          let errMsg = `Error HTTP ${respuesta.status}`;
+          try {
+            const errData = await respuesta.json();
+            errMsg = errData.detail || errData.message || errMsg;
+          } catch (_) {
+            const rawErr = await respuesta.text().catch(() => "");
+            if (rawErr) errMsg = rawErr;
+          }
+          throw new Error(errMsg);
         }
 
         const resultado = await respuesta.json();
@@ -2031,8 +2056,19 @@ async function enviarTokenAlBot() {
       } catch (err) {
         detenerTodoElFlujo();
         console.error(err);
-        if (!err.message.includes("cancelada")) {
-          alert(`❌ Error al descargar comprobante:\n${err.message}`);
+        const msg = err && err.message ? err.message : String(err);
+        if (!msg.toLowerCase().includes("cancelada")) {
+          if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) {
+            alert(
+              "❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\n\n" +
+              "Verificá:\n" +
+              "1) Que el bot esté corriendo (ejecutá iniciar_en_segundo_plano.bat o python server_bot.py).\n" +
+              "2) Que tengas el server_bot.py actualizado (con soporte CORS / red local).\n" +
+              "3) Si el navegador pidió permiso de acceso a la red local, aceptalo."
+            );
+          } else {
+            alert(`❌ Error al descargar comprobante:\n${msg}`);
+          }
         }
       } finally {
         btnElement.innerHTML = textoOriginal;
