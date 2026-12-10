@@ -1355,7 +1355,7 @@
       if (!texto) return [];
       const limpio = texto.toUpperCase().replace(/[^\w\s]/g, ' ');
       const palabras = limpio.split(/\s+/).filter(Boolean);
-      const ignoradas = new Set(['DE', 'DEL', 'LA', 'EL', 'LOS', 'LAS', 'Y', 'S', 'A', 'SA', 'SRL', 'ORG', 'DEC', 'INTER', 'CP', 'DEV', 'SOCIEDAD', 'RESPONSABILIDAD', 'LIMITADA']);
+      const ignoradas = new Set(['DE', 'DEL', 'LA', 'EL', 'LOS', 'LAS', 'Y', 'S', 'A', 'SA', 'SRL', 'ORG', 'DEC', 'INTER', 'CP', 'DEV', 'INV', 'SOCIEDAD', 'RESPONSABILIDAD', 'LIMITADA']);
       return palabras.filter(p => !ignoradas.has(p) && p.length > 1 && isNaN(p));
     }
 
@@ -1379,7 +1379,7 @@
     }
 
     function extraerCuentaOriginante(textoBloque) {
-      const match = textoBloque.match(/(?:DEC|INTER|CP|ORG|DEV)\s+(\d+)/i);
+      const match = textoBloque.match(/\b(?:DEC|INTER|CP|ORG|DEV|INV)\s+(\d+)\b/i);
       return match ? match[1] : '';
     }
 
@@ -1408,8 +1408,6 @@
         const textoBloque = rawText.substring(actual.index, finBloque);
         let cuentaOriginante = extraerCuentaOriginante(textoBloque);
 
-        if (!cuentaOriginante && textoBloque.includes('615')) cuentaOriginante = '615';
-
         let nombreTitular = "", importe = "0,00";
         const matchMontoTitular = textoBloque.match(/(\d{22})[\s\S]*?\r?\n\s*([A-Z0-9\s\.\,\'\-]+?)\t?\s+([\d\.\,]+)\s+\d{2}\/\d{2}\/\d{4}/i);
 
@@ -1419,7 +1417,7 @@
         }
 
         let nombreOrg = "";
-        const matchOrg = textoBloque.match(/(?:ORG|INTER|CP|DEC|DEV)\s+(?:\d+\s+)?([^\n\r\t]+)/i);
+        const matchOrg = textoBloque.match(/\b(?:ORG|INTER|CP|DEC|DEV|INV)\s+(?:\d+\s+)?([^\n\r\t]+)/i);
 
         if (matchOrg) {
           let rawOrg = matchOrg[1].split(/\s+(?:OP-X|B\.N\.A\.|Galicia|BBVA|Santander|Macro|Bco Pcia|Corrientes)/i)[0];
@@ -1482,7 +1480,6 @@
           const finBloque = siguiente ? siguiente.index : rawText.length;
           const textoBloque = rawText.substring(actual.index, finBloque);
           let cuentaOriginante = extraerCuentaOriginante(textoBloque);
-          if (!cuentaOriginante && textoBloque.includes('615')) cuentaOriginante = '615';
 
           let nombre = "", importe = "";
           const matchMultilinea = textoBloque.match(/(\d{22})[\s\S]*?\r?\n\s*([A-Z0-9\s\.\,\'\-]+?)\t?\s+([\d\.\,]+)\s+\d{2}\/\d{2}\/\d{4}/i);
