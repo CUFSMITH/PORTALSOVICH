@@ -286,7 +286,9 @@
     }
 
     /* MODAL PARA EDITAR PAGO DEL HISTORIAL */
-    #modalEditarHistorial {
+    #modalEditarHistorial,
+    #modalEditarAudit,
+    #modalCuentaLoteSinDetectar {
       display: none;
       position: fixed;
       inset: 0;
@@ -466,6 +468,76 @@
         <div class="flex justify-end gap-2 pt-2 border-t border-gray-300">
           <button type="button" onclick="cerrarModalEditarHistorial()" class="ios-btn text-xs py-1 px-3 rounded">Cancelar</button>
           <button type="submit" class="ios-btn-green text-xs py-1 px-4 font-bold rounded">💾 Guardar Cambios</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL PARA EDITAR UN PAGO EN AUDITORÍA (LOTES MASIVOS / MANUALES) -->
+  <div id="modalEditarAudit" onclick="if(event.target === this) cerrarModalEditarAudit()">
+    <div class="ios-window w-full max-w-lg shadow-2xl">
+      <div class="ios-title-bar">
+        <span class="flex items-center gap-1.5 text-xs">
+          <span>✏️</span> <span>Editar Pago del Lote</span>
+        </span>
+        <button type="button" onclick="cerrarModalEditarAudit()" class="btn-sq-micro" title="Cerrar">✕</button>
+      </div>
+      <form id="formEditarAudit" onsubmit="guardarEdicionAudit(event)" class="p-3 space-y-2.5 bg-[#f7f9fa] font-sans">
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="space-y-0.5">
+            <label for="editAuditCuit" class="font-bold text-[11px] block text-gray-700">🆔 CUIT:</label>
+            <input type="text" id="editAuditCuit" class="font-mono text-xs px-2 py-1 bg-white w-full rounded" placeholder="11 dígitos" />
+          </div>
+          <div class="space-y-0.5">
+            <label for="editAuditCuenta" class="font-bold text-[11px] block text-gray-700">🏦 Cuenta (CTA):</label>
+            <input type="text" id="editAuditCuenta" class="font-mono text-xs font-bold px-2 py-1 bg-white w-full rounded" placeholder="Ej: 294, 229, 615" />
+          </div>
+        </div>
+
+        <div class="space-y-0.5">
+          <label for="editAuditNombre" class="font-bold text-[11px] block text-gray-700">👤 Nombre / Beneficiario:</label>
+          <input type="text" id="editAuditNombre" class="font-mono text-xs px-2 py-1 bg-white w-full rounded" placeholder="Nombre del beneficiario" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="space-y-0.5">
+            <label for="editAuditImporte" class="font-bold text-[11px] block text-gray-700">💰 Importe:</label>
+            <input type="text" id="editAuditImporte" class="font-mono text-xs font-bold text-green-700 px-2 py-1 bg-white w-full rounded" placeholder="Ej: 80.000,00" />
+          </div>
+          <div class="space-y-0.5">
+            <label for="editAuditCbu" class="font-bold text-[11px] block text-gray-700">💳 CBU:</label>
+            <input type="text" id="editAuditCbu" class="font-mono text-xs px-2 py-1 bg-white w-full rounded" placeholder="22 dígitos" />
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t border-gray-300">
+          <button type="button" onclick="cerrarModalEditarAudit()" class="ios-btn text-xs py-1 px-3 rounded">Cancelar</button>
+          <button type="submit" class="ios-btn-green text-xs py-1 px-4 font-bold rounded">💾 Guardar Cambios</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL CUENTA NO DETECTADA EN LOTE MASIVO -->
+  <div id="modalCuentaLoteSinDetectar" onclick="if(event.target === this) cerrarModalCuentaLote()">
+    <div class="ios-window w-full max-w-sm shadow-2xl">
+      <div class="ios-title-bar">
+        <span class="flex items-center gap-1.5 text-xs">
+          <span>🏦</span> <span>Cuenta del Lote No Detectada</span>
+        </span>
+        <button type="button" onclick="cerrarModalCuentaLote()" class="btn-sq-micro" title="Cerrar">✕</button>
+      </div>
+      <form id="formCuentaLoteSinDetectar" onsubmit="confirmarCuentaLoteSinDetectar(event)" class="p-3.5 space-y-3 bg-[#f7f9fa] font-sans">
+        <p id="textoCuentaLoteSinDetectar" class="text-[11px] text-gray-700 leading-snug">
+          No se detectó la cuenta originante en este lote. ¿De qué cuenta sale?
+        </p>
+        <div class="space-y-0.5">
+          <label for="inputCuentaLoteSinDetectar" class="font-bold text-[11px] block text-blue-900">🏦 Cuenta Originante (CTA):</label>
+          <input type="text" id="inputCuentaLoteSinDetectar" class="font-mono text-sm font-bold text-center px-2.5 py-1.5 bg-white w-full rounded border-2 border-blue-600" placeholder="Ej: 294, 229, 615..." autofocus />
+        </div>
+        <div class="flex justify-end gap-2 pt-1.5 border-t border-gray-300">
+          <button type="button" onclick="cerrarModalCuentaLote()" class="ios-btn text-xs py-1 px-3 rounded">Omitir (S/D)</button>
+          <button type="submit" class="ios-btn-blue text-xs py-1 px-4 font-bold rounded">✅ Aplicar Cuenta</button>
         </div>
       </form>
     </div>
@@ -658,6 +730,27 @@
           </div>
 
           <div id="summaryCards" class="grid grid-cols-4 gap-2 text-center text-[11px] font-bold"></div>
+
+          <!-- BARRA DE ASIGNACIÓN MASIVA DE CUENTA -->
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-lg border border-blue-200 shadow-sm text-[11px]">
+            <div class="flex items-center gap-2">
+              <label class="flex items-center gap-1.5 font-bold text-gray-700 cursor-pointer select-none">
+                <input type="checkbox" id="chkSelectAllAuditBar" onchange="toggleSeleccionarTodosAudit(this.checked)" />
+                <span>Seleccionar todos</span>
+              </label>
+              <span id="contadorSeleccionAudit" class="text-[10px] font-mono bg-blue-100 text-blue-900 px-1.5 py-0.5 rounded font-bold">0 seleccionados</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-bold text-gray-700">🏦 CTA:</span>
+              <input type="text" id="inputCuentaMasivaAudit" onkeydown="if(event.key==='Enter'){ event.preventDefault(); aplicarCuentaASeleccionadosAudit(); }" class="w-24 font-mono text-xs font-bold text-center px-1.5 py-0.5 border-2 border-blue-500 rounded bg-white" placeholder="Ej: 294" />
+              <button type="button" onclick="aplicarCuentaASeleccionadosAudit()" class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded">
+                ✅ Aplicar a seleccionados
+              </button>
+              <button type="button" onclick="aplicarCuentaATodosAudit()" class="ios-btn-green text-[10px] font-bold px-2.5 py-1 rounded" title="Asignar esta cuenta a TODOS los pagos de esta carga">
+                ⚡ Aplicar a TODOS
+              </button>
+            </div>
+          </div>
           
           <div class="space-y-1">
             <h3 class="font-bold text-xs text-gray-700">🔍 Auditoría del Lote:</h3>
@@ -665,7 +758,10 @@
               <table class="win-table">
                 <thead>
                   <tr>
-                    <th>#</th><th>Tipo</th><th>CUIT / CBU</th><th>Nombre</th><th class="col-right">Importe</th><th class="text-center">CTA</th><th class="text-center">Estado</th>
+                    <th class="text-center w-6">
+                      <input type="checkbox" id="chkSelectAllAudit" onchange="toggleSeleccionarTodosAudit(this.checked)" title="Seleccionar / deseleccionar todos" />
+                    </th>
+                    <th>#</th><th>Tipo</th><th>CUIT / CBU</th><th>Nombre</th><th class="col-right">Importe</th><th class="text-center">CTA</th><th class="text-center">Estado</th><th class="text-center w-10">EDIT</th>
                   </tr>
                 </thead>
                 <tbody id="resultsTable" class="font-mono"></tbody>
@@ -1347,6 +1443,10 @@
         });
       }
 
+      seleccionadosAudit.clear();
+      const inpMasivo = document.getElementById('inputCuentaMasivaAudit');
+      if (inpMasivo) inpMasivo.value = '';
+
       document.getElementById('btnCopiarUltimo').disabled = ultimosDatosProcesados.length === 0;
       ultimoLoteIdConsolidado = agregarAlConsolidadoDiario(numLoteAsignado, ultimosDatosProcesados, false);
       
@@ -1354,6 +1454,14 @@
       renderResultados(ultimosDatosProcesados, verdeCount, amarilloCount, rojoCount, false);
       contadorLotes++;
       guardarDatosLocalStorage();
+
+      // Si algún pago del lote masivo quedó sin cuenta (S/D), preguntar de qué cuenta sale
+      if (ultimosDatosProcesados.length > 0) {
+        const sinCuentaCount = ultimosDatosProcesados.filter(r => !(r.cuenta || '').trim()).length;
+        if (sinCuentaCount > 0) {
+          abrirModalCuentaLoteSinDetectar(sinCuentaCount, ultimosDatosProcesados.length);
+        }
+      }
     }
 
     function parsearBloqueManual(rawText) {
@@ -1410,6 +1518,10 @@
       const numLoteAsignado = `MANUAL ${contadorManuales++}`;
 
       ultimosDatosProcesados = parsearBloqueManual(rawText);
+      seleccionadosAudit.clear();
+      const inpMasivo = document.getElementById('inputCuentaMasivaAudit');
+      if (inpMasivo) inpMasivo.value = '';
+
       document.getElementById('btnCopiarUltimo').disabled = ultimosDatosProcesados.length === 0;
       ultimoLoteIdConsolidado = agregarAlConsolidadoDiario(numLoteAsignado, ultimosDatosProcesados, true);
       
@@ -1424,6 +1536,10 @@
       const numLoteAsignado = `ARCHIVO ${contadorManuales++}`;
 
       ultimosDatosProcesados = parsearBloqueManual(contenidoArchivoManual);
+      seleccionadosAudit.clear();
+      const inpMasivo = document.getElementById('inputCuentaMasivaAudit');
+      if (inpMasivo) inpMasivo.value = '';
+
       document.getElementById('btnCopiarUltimo').disabled = ultimosDatosProcesados.length === 0;
       ultimoLoteIdConsolidado = agregarAlConsolidadoDiario(numLoteAsignado, ultimosDatosProcesados, true);
       
@@ -1431,6 +1547,11 @@
       renderResultados(ultimosDatosProcesados, ultimosDatosProcesados.length, 0, 0, true);
       guardarDatosLocalStorage();
     }
+
+    let ultimoProcesoEsManual = false;
+    let seleccionadosAudit = new Set();
+    let idxAuditEnEdicion = null;
+    let modalCuentaLoteAbierto = false;
 
     function actualizarNombreLoteActual(nuevoNombre) {
       if (!ultimoLoteIdConsolidado) return;
@@ -1443,18 +1564,208 @@
     }
 
     function actualizarCuentaManualAudit(idx, nuevaCuenta) {
+      const limpia = (nuevaCuenta || '').trim();
       if (ultimosDatosProcesados[idx]) {
-        ultimosDatosProcesados[idx].cuenta = nuevaCuenta.trim();
+        ultimosDatosProcesados[idx].cuenta = limpia;
       }
       const lote = lotesConsolidados.find(l => l.id === ultimoLoteIdConsolidado);
       if (lote && lote.registros[idx]) {
-        lote.registros[idx].cuenta = nuevaCuenta.trim();
+        lote.registros[idx].cuenta = limpia;
         renderConsolidadoDiario();
         guardarDatosLocalStorage();
       }
+      const inpFila = document.getElementById(`inputCuentaAudit_${idx}`);
+      if (inpFila) {
+        if (!limpia) {
+          inpFila.classList.add('bg-amber-50', 'border-amber-400');
+          inpFila.classList.remove('bg-white');
+        } else {
+          inpFila.classList.remove('bg-amber-50', 'border-amber-400');
+          inpFila.classList.add('bg-white');
+        }
+      }
+    }
+
+    function actualizarBarraSeleccionAudit() {
+      const total = ultimosDatosProcesados.length;
+      const cant = seleccionadosAudit.size;
+      const badge = document.getElementById('contadorSeleccionAudit');
+      if (badge) badge.textContent = `${cant} seleccionado${cant === 1 ? '' : 's'}`;
+
+      const todosMarcados = total > 0 && cant === total;
+      const chkHead = document.getElementById('chkSelectAllAudit');
+      const chkBar = document.getElementById('chkSelectAllAuditBar');
+      if (chkHead) chkHead.checked = todosMarcados;
+      if (chkBar) chkBar.checked = todosMarcados;
+    }
+
+    function toggleSeleccionarTodosAudit(checked) {
+      seleccionadosAudit.clear();
+      if (checked) {
+        ultimosDatosProcesados.forEach((_, idx) => seleccionadosAudit.add(idx));
+      }
+      document.querySelectorAll('.chk-audit-row').forEach(cb => {
+        cb.checked = !!checked;
+      });
+      actualizarBarraSeleccionAudit();
+    }
+
+    function toggleSeleccionFilaAudit(idx, checked) {
+      if (checked) seleccionadosAudit.add(idx);
+      else seleccionadosAudit.delete(idx);
+      actualizarBarraSeleccionAudit();
+    }
+
+    function aplicarCuentaAIndicesAudit(indices, cuenta) {
+      const ctaLimpia = (cuenta || '').trim();
+      if (!ctaLimpia) return alert("Escribí el número o nombre de cuenta antes de aplicar.");
+      if (indices.length === 0) return alert("Seleccioná al menos un pago primero.");
+
+      const lote = lotesConsolidados.find(l => l.id === ultimoLoteIdConsolidado);
+      indices.forEach(idx => {
+        if (ultimosDatosProcesados[idx]) {
+          ultimosDatosProcesados[idx].cuenta = ctaLimpia;
+        }
+        if (lote && lote.registros[idx]) {
+          lote.registros[idx].cuenta = ctaLimpia;
+        }
+      });
+
+      renderConsolidadoDiario();
+      guardarDatosLocalStorage();
+      reRenderResultadosActuales();
+    }
+
+    function aplicarCuentaASeleccionadosAudit() {
+      const cuenta = document.getElementById('inputCuentaMasivaAudit').value;
+      const indices = Array.from(seleccionadosAudit);
+      aplicarCuentaAIndicesAudit(indices, cuenta);
+    }
+
+    function aplicarCuentaATodosAudit() {
+      const cuenta = document.getElementById('inputCuentaMasivaAudit').value;
+      const indices = ultimosDatosProcesados.map((_, idx) => idx);
+      aplicarCuentaAIndicesAudit(indices, cuenta);
+    }
+
+    function abrirModalCuentaLoteSinDetectar(sinCuentaCount, totalCount) {
+      modalCuentaLoteAbierto = true;
+      const texto = document.getElementById('textoCuentaLoteSinDetectar');
+      if (sinCuentaCount === totalCount) {
+        texto.textContent = `No se detectó la cuenta originante en este lote (${totalCount} pago${totalCount === 1 ? '' : 's'}). ¿De qué cuenta sale este lote?`;
+      } else {
+        texto.textContent = `${sinCuentaCount} de ${totalCount} pagos de este lote quedaron sin cuenta detectada (S/D). ¿De qué cuenta salen esos pagos?`;
+      }
+      const inp = document.getElementById('inputCuentaLoteSinDetectar');
+      inp.value = '';
+      document.getElementById('modalCuentaLoteSinDetectar').style.display = 'flex';
+      setTimeout(() => inp.focus(), 50);
+    }
+
+    function cerrarModalCuentaLote() {
+      modalCuentaLoteAbierto = false;
+      document.getElementById('modalCuentaLoteSinDetectar').style.display = 'none';
+    }
+
+    function confirmarCuentaLoteSinDetectar(event) {
+      event.preventDefault();
+      const cuenta = document.getElementById('inputCuentaLoteSinDetectar').value.trim();
+      if (!cuenta) {
+        cerrarModalCuentaLote();
+        return;
+      }
+      const lote = lotesConsolidados.find(l => l.id === ultimoLoteIdConsolidado);
+      ultimosDatosProcesados.forEach((r, idx) => {
+        if (!(r.cuenta || '').trim()) {
+          r.cuenta = cuenta;
+          if (lote && lote.registros[idx]) {
+            lote.registros[idx].cuenta = cuenta;
+          }
+        }
+      });
+      cerrarModalCuentaLote();
+      renderConsolidadoDiario();
+      guardarDatosLocalStorage();
+      reRenderResultadosActuales();
+    }
+
+    function abrirModalEditarAudit(idx) {
+      const r = ultimosDatosProcesados[idx];
+      if (!r) return;
+      idxAuditEnEdicion = idx;
+      document.getElementById('editAuditCuit').value = r.cuit || '';
+      document.getElementById('editAuditCuenta').value = r.cuenta || '';
+      document.getElementById('editAuditNombre').value = r.n1 || '';
+      document.getElementById('editAuditImporte').value = r.importe || '';
+      document.getElementById('editAuditCbu').value = r.cbu || '';
+      document.getElementById('modalEditarAudit').style.display = 'flex';
+      setTimeout(() => document.getElementById('editAuditCuenta').focus(), 50);
+    }
+
+    function cerrarModalEditarAudit() {
+      idxAuditEnEdicion = null;
+      document.getElementById('modalEditarAudit').style.display = 'none';
+    }
+
+    function guardarEdicionAudit(event) {
+      event.preventDefault();
+      if (idxAuditEnEdicion === null) return;
+      const idx = idxAuditEnEdicion;
+      const r = ultimosDatosProcesados[idx];
+      if (!r) {
+        cerrarModalEditarAudit();
+        return;
+      }
+
+      const nuevoCuit = document.getElementById('editAuditCuit').value.trim();
+      const nuevaCuenta = document.getElementById('editAuditCuenta').value.trim();
+      const nuevoNombre = document.getElementById('editAuditNombre').value.trim();
+      const rawImporte = document.getElementById('editAuditImporte').value.trim();
+      const nuevoCbu = document.getElementById('editAuditCbu').value.trim();
+      const importeFormateado = rawImporte ? formatearMontoArgentina(rawImporte) : '0,00';
+
+      r.cuit = nuevoCuit;
+      r.cuenta = nuevaCuenta;
+      r.n1 = nuevoNombre;
+      if (ultimoProcesoEsManual) {
+        r.n2 = nuevoNombre;
+      } else {
+        const kw1 = extraerPalabrasClave(r.n1);
+        const kw2 = extraerPalabrasClave(r.n2);
+        r.estado = evaluarCoincidenciaRigurosa(kw1, kw2);
+      }
+      r.importe = importeFormateado;
+      r.cbu = nuevoCbu;
+
+      const lote = lotesConsolidados.find(l => l.id === ultimoLoteIdConsolidado);
+      if (lote && lote.registros[idx]) {
+        lote.registros[idx].cuit = r.cuit;
+        lote.registros[idx].cuenta = r.cuenta;
+        lote.registros[idx].n1 = r.n1;
+        lote.registros[idx].n2 = r.n2;
+        lote.registros[idx].importe = r.importe;
+        lote.registros[idx].cbu = r.cbu;
+        lote.registros[idx].estado = r.estado;
+      }
+
+      cerrarModalEditarAudit();
+      renderConsolidadoDiario();
+      guardarDatosLocalStorage();
+      reRenderResultadosActuales();
+    }
+
+    function reRenderResultadosActuales() {
+      let verdeCount = 0, amarilloCount = 0, rojoCount = 0;
+      ultimosDatosProcesados.forEach(r => {
+        if (r.estado === 'VERDE') verdeCount++;
+        else if (r.estado === 'AMARILLO') amarilloCount++;
+        else rojoCount++;
+      });
+      renderResultados(ultimosDatosProcesados, verdeCount, amarilloCount, rojoCount, ultimoProcesoEsManual);
     }
 
     function renderResultados(resultados, verdeCount, amarilloCount, rojoCount, esManual) {
+      ultimoProcesoEsManual = !!esManual;
       const container = document.getElementById('resultsContainer');
       const tableAudit = document.getElementById('resultsTable');
       const summary = document.getElementById('summaryCards');
@@ -1470,23 +1781,31 @@
 
       tableAudit.innerHTML = resultados.map((r, idx) => {
         let badge = r.estado === 'VERDE' ? '🟢 OK' : (r.estado === 'AMARILLO' ? '🟡 REVISAR' : '🔴 ERROR');
-        
-        let celdaCuenta = esManual 
-          ? `<input type="text" value="${r.cuenta || ''}" onchange="actualizarCuentaManualAudit(${idx}, this.value)" class="w-16 border text-center font-bold text-[10px] bg-white rounded" placeholder="Cuenta" />`
-          : (r.cuenta || 'S/D');
+        const checkedAttr = seleccionadosAudit.has(idx) ? 'checked' : '';
+        const sinCuentaClass = !(r.cuenta || '').trim() ? 'bg-amber-50 border-amber-400' : 'bg-white';
+
+        const celdaCuenta = `<input type="text" id="inputCuentaAudit_${idx}" value="${escapeHtml(r.cuenta || '')}" onchange="actualizarCuentaManualAudit(${idx}, this.value)" class="w-16 border text-center font-bold text-[10px] rounded ${sinCuentaClass}" placeholder="S/D" />`;
 
         return `
           <tr>
+            <td class="text-center">
+              <input type="checkbox" class="chk-audit-row" ${checkedAttr} onchange="toggleSeleccionFilaAudit(${idx}, this.checked)" />
+            </td>
             <td>${r.num}</td>
-            <td class="font-bold">${r.codigo}</td>
-            <td>${r.cuit}<br/><span class="text-[10px] text-gray-500">${r.cbu}</span></td>
-            <td>${r.n1}<br/><span class="text-[10px] text-gray-500">Banco: ${r.n2}</span></td>
-            <td class="col-right font-bold text-green-700">$${r.importe}</td>
+            <td class="font-bold">${escapeHtml(r.codigo)}</td>
+            <td>${escapeHtml(r.cuit)}<br/><span class="text-[10px] text-gray-500">${escapeHtml(r.cbu)}</span></td>
+            <td>${escapeHtml(r.n1)}<br/><span class="text-[10px] text-gray-500">Banco: ${escapeHtml(r.n2)}</span></td>
+            <td class="col-right font-bold text-green-700">$${escapeHtml(r.importe)}</td>
             <td class="text-center font-bold bg-gray-50">${celdaCuenta}</td>
             <td class="text-center">${badge}</td>
+            <td class="text-center">
+              <button type="button" onclick="abrirModalEditarAudit(${idx})" class="btn-sq-micro btn-sq-edit" title="Editar datos del pago">✏️</button>
+            </td>
           </tr>
         `;
       }).join('');
+
+      actualizarBarraSeleccionAudit();
     }
 
     // --- CONSOLIDADO DIARIO ---
@@ -2389,8 +2708,10 @@
     }
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && idHistorialEnEdicion !== null) {
-        cerrarModalEditarHistorial();
+      if (e.key === 'Escape') {
+        if (idHistorialEnEdicion !== null) cerrarModalEditarHistorial();
+        if (idxAuditEnEdicion !== null) cerrarModalEditarAudit();
+        if (modalCuentaLoteAbierto) cerrarModalCuentaLote();
       }
     });
 
