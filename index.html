@@ -986,15 +986,38 @@
           </div>
         </div>
 
-        <div class="space-y-1">
-          <div class="flex justify-between items-center text-xs font-bold text-gray-700 px-1">
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap justify-between items-center gap-2 text-xs font-bold text-gray-700 px-1">
             <span>Resultados Históricos (<span id="totalHistorialCount">0</span> registros)</span>
             <span>Monto Filtrado: $<span id="totalHistorialAmount">0,00</span></span>
           </div>
+
+          <!-- BARRA DE SELECCIÓN MÚLTIPLE DEL HISTORIAL -->
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-[#a8b4be] shadow-sm text-[11px]">
+            <div class="flex items-center gap-2">
+              <label class="flex items-center gap-1.5 font-bold text-gray-700 cursor-pointer select-none">
+                <input type="checkbox" id="chkSelectAllHistorialBar" onchange="toggleSeleccionarTodosHistorial(this.checked)" />
+                <span>Seleccionar visibles</span>
+              </label>
+              <span id="contadorSeleccionHistorial" class="text-[10px] font-mono bg-blue-100 text-blue-900 px-1.5 py-0.5 rounded font-bold">0 seleccionados</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btnLimpiarSeleccionHistorial" onclick="limpiarSeleccionHistorial()" disabled class="ios-btn text-[10px] font-bold px-2 py-0.5 rounded">
+                ✕ Destildar
+              </button>
+              <button type="button" id="btnBorrarSeleccionadosHistorial" onclick="eliminarPagosSeleccionadosHistorial()" disabled class="ios-btn-red text-[10px] font-bold px-2.5 py-1 rounded">
+                🗑️ Borrar Seleccionados
+              </button>
+            </div>
+          </div>
+
           <div class="overflow-x-auto bg-white border border-[#a8b4be] rounded-xl max-h-[500px] shadow-sm">
             <table class="win-table font-mono">
               <thead>
                 <tr>
+                  <th class="text-center w-6">
+                    <input type="checkbox" id="chkSelectAllHistorial" onchange="toggleSeleccionarTodosHistorial(this.checked)" title="Seleccionar / deseleccionar visibles" />
+                  </th>
                   <th onclick="ordenarHistorial('fecha')" class="th-sortable" title="Ordenar por Fecha">FECHA <span id="sortHistorial_fecha" class="sort-indicator">▼</span></th>
                   <th onclick="ordenarHistorial('lote')" class="th-sortable" title="Ordenar por Lote">LOTE <span id="sortHistorial_lote" class="sort-indicator"></span></th>
                   <th onclick="ordenarHistorial('cuit')" class="th-sortable" title="Ordenar por CUIT">CUIT <span id="sortHistorial_cuit" class="sort-indicator"></span></th>
@@ -1006,7 +1029,7 @@
                 </tr>
               </thead>
               <tbody id="tableBodyHistorial">
-                <tr><td colspan="8" class="text-center text-gray-500 py-6 text-[10px] italic">No hay registros en el historial todavía, bro.</td></tr>
+                <tr><td colspan="9" class="text-center text-gray-500 py-6 text-[10px] italic">No hay registros en el historial todavía, bro.</td></tr>
               </tbody>
             </table>
           </div>
@@ -2712,16 +2735,92 @@
       }
     });
 
+    let seleccionadosHistorial = new Set();
+
+    function actualizarBarraSeleccionHistorial(filtradosActuales = null) {
+      const filtrados = filtradosActuales || obtenerRegistrosFiltradosHistorial();
+      const totalVisibles = filtrados.length;
+      const visiblesSeleccionados = filtrados.filter(item => seleccionadosHistorial.has(String(item.id))).length;
+      const totalSeleccionados = seleccionadosHistorial.size;
+
+      const badge = document.getElementById('contadorSeleccionHistorial');
+      if (badge) {
+        badge.textContent = `${totalSeleccionados} seleccionado${totalSeleccionados === 1 ? '' : 's'}`;
+      }
+
+      const btnBorrar = document.getElementById('btnBorrarSeleccionadosHistorial');
+      if (btnBorrar) {
+        btnBorrar.disabled = totalSeleccionados === 0;
+        btnBorrar.textContent = totalSeleccionados > 0
+          ? `🗑️ Borrar Seleccionados (${totalSeleccionados})`
+          : '🗑️ Borrar Seleccionados';
+      }
+
+      const btnLimpiar = document.getElementById('btnLimpiarSeleccionHistorial');
+      if (btnLimpiar) btnLimpiar.disabled = totalSeleccionados === 0;
+
+      const todosVisiblesMarcados = totalVisibles > 0 && visiblesSeleccionados === totalVisibles;
+      const chkHead = document.getElementById('chkSelectAllHistorial');
+      const chkBar = document.getElementById('chkSelectAllHistorialBar');
+      if (chkHead) chkHead.checked = todosVisiblesMarcados;
+      if (chkBar) chkBar.checked = todosVisiblesMarcados;
+    }
+
+    function toggleSeleccionFilaHistorial(id, checked) {
+      const key = String(id);
+      if (checked) seleccionadosHistorial.add(key);
+      else seleccionadosHistorial.delete(key);
+      actualizarBarraSeleccionHistorial();
+    }
+
+    function toggleSeleccionarTodosHistorial(checked) {
+      const filtrados = obtenerRegistrosFiltradosHistorial();
+      filtrados.forEach(item => {
+        const key = String(item.id);
+        if (checked) seleccionadosHistorial.add(key);
+        else seleccionadosHistorial.delete(key);
+      });
+      document.querySelectorAll('.chk-historial-row').forEach(cb => {
+        cb.checked = !!checked;
+      });
+      actualizarBarraSeleccionHistorial(filtrados);
+    }
+
+    function limpiarSeleccionHistorial() {
+      seleccionadosHistorial.clear();
+      document.querySelectorAll('.chk-historial-row').forEach(cb => {
+        cb.checked = false;
+      });
+      actualizarBarraSeleccionHistorial();
+    }
+
+    function eliminarPagosSeleccionadosHistorial() {
+      const cant = seleccionadosHistorial.size;
+      if (cant === 0) return alert("Seleccioná al menos un pago del historial para borrar.");
+      if (confirm(`¿Querés eliminar los ${cant} pago${cant === 1 ? '' : 's'} seleccionado${cant === 1 ? '' : 's'} del historial?`)) {
+        historialPagos = historialPagos.filter(item => !seleccionadosHistorial.has(String(item.id)));
+        seleccionadosHistorial.clear();
+        guardarDatosLocalStorage();
+        renderHistorial();
+      }
+    }
+
     function renderHistorial() {
       actualizarIndicadoresOrdenHistorial();
       const tbody = document.getElementById('tableBodyHistorial');
       const countDisplay = document.getElementById('totalHistorialCount');
       const amountDisplay = document.getElementById('totalHistorialAmount');
 
+      const idsVigentes = new Set(historialPagos.map(item => String(item.id)));
+      seleccionadosHistorial.forEach(id => {
+        if (!idsVigentes.has(id)) seleccionadosHistorial.delete(id);
+      });
+
       if (historialPagos.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-gray-500 py-6 text-[10px] italic">No hay registros en el historial todavía, bro.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-gray-500 py-6 text-[10px] italic">No hay registros en el historial todavía, bro.</td></tr>`;
         countDisplay.textContent = '0';
         amountDisplay.textContent = '0,00';
+        actualizarBarraSeleccionHistorial([]);
         return;
       }
 
@@ -2733,7 +2832,8 @@
       amountDisplay.textContent = montoTotalFiltrado.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
       if (filtrados.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-gray-500 py-6 text-[10px] italic">No se encontraron coincidencias para los filtros aplicados.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-gray-500 py-6 text-[10px] italic">No se encontraron coincidencias para los filtros aplicados.</td></tr>`;
+        actualizarBarraSeleccionHistorial([]);
         return;
       }
 
@@ -2744,6 +2844,7 @@
 
         const claseDivisoria = esNuevaFecha ? 'border-nueva-fecha' : '';
         const claseEditado = (idHistorialRecienEditado !== null && String(idHistorialRecienEditado) === String(item.id)) ? 'row-edit-flash' : '';
+        const checkedAttr = seleccionadosHistorial.has(String(item.id)) ? 'checked' : '';
         let displayImporte = item.importe.toString().startsWith('US$') ? item.importe : `$${item.importe}`;
 
         let ctaLimpia = (item.cuenta || "").toString().trim().toUpperCase();
@@ -2761,6 +2862,9 @@
 
         return `
           <tr class="text-[10px] ${claseDivisoria} ${claseEditado}" ${inlineBg}>
+            <td class="text-center" ${inlineBg}>
+              <input type="checkbox" class="chk-historial-row" ${checkedAttr} onchange="toggleSeleccionFilaHistorial('${idEscaped}', this.checked)" />
+            </td>
             <td class="font-bold" ${inlineBg}>${escapeHtml(item.fecha)}</td>
             <td class="font-bold text-blue-900" ${inlineBg}>${escapeHtml(item.lote)}</td>
             <td ${inlineBg}>${escapeHtml(item.cuit)}</td>
@@ -2776,6 +2880,8 @@
           </tr>
         `;
       }).join('');
+
+      actualizarBarraSeleccionHistorial(filtrados);
     }
 
     function limpiarFiltrosHistorial() {
@@ -2788,6 +2894,7 @@
 
     function eliminarRegistroHistorial(id) {
       if (confirm("¿Estás seguro de borrar este registro del historial?")) {
+        seleccionadosHistorial.delete(String(id));
         historialPagos = historialPagos.filter(item => String(item.id) !== String(id));
         guardarDatosLocalStorage();
         renderHistorial();
@@ -2798,8 +2905,9 @@
       const filtrados = obtenerRegistrosFiltradosHistorial();
       if (filtrados.length === 0) return alert("No hay nada filtrado para borrar, máquina.");
       if (confirm(`¿Querés eliminar los ${filtrados.length} registros filtrados?`)) {
-        const idsAEliminar = new Set(filtrados.map(f => f.id));
-        historialPagos = historialPagos.filter(item => !idsAEliminar.has(item.id));
+        const idsAEliminar = new Set(filtrados.map(f => String(f.id)));
+        idsAEliminar.forEach(id => seleccionadosHistorial.delete(id));
+        historialPagos = historialPagos.filter(item => !idsAEliminar.has(String(item.id)));
         guardarDatosLocalStorage();
         renderHistorial();
       }
@@ -2808,6 +2916,7 @@
     function vaciarHistorial() {
       if (confirm("⚠️ ¿Querés borrar TODO el historial de pagos guardado?")) {
         historialPagos = [];
+        seleccionadosHistorial.clear();
         guardarDatosLocalStorage();
         renderHistorial();
       }
