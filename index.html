@@ -585,7 +585,7 @@
 
     <div class="flex-1 flex flex-col p-2 space-y-1.5 overflow-hidden bg-[#eef2f5]">
       
-      <nav class="grid grid-cols-3 gap-1 shrink-0">
+      <nav class="grid grid-cols-2 gap-1 shrink-0">
         <button id="nav-verificador" onclick="cambiarSeccion('verificador')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Interbanking">
           🔍 Interb.
         </button>
@@ -594,6 +594,9 @@
         </button>
         <button id="nav-historial" onclick="cambiarSeccion('historial')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Historial">
           📜 Historial
+        </button>
+        <button id="nav-saldos" onclick="cambiarSeccion('saldos')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Monitor de Saldos">
+          💰 Saldos
         </button>
       </nav>
 
@@ -1042,6 +1045,66 @@
                 <tr><td colspan="9" class="text-center text-gray-500 py-6 text-[10px] italic">No hay registros en el historial todavía, bro.</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- SECCIÓN 4: MONITOR DE SALDOS BANCARIOS     -->
+    <!-- ========================================== -->
+    <section id="sec-saldos" class="ios-window space-y-3 hidden">
+      <div class="ios-title-bar">
+        <div class="flex items-center gap-1.5">
+          <span>💰</span>
+          <span>MONITOR DE SALDOS BANCARIOS (INTERBANKING BNA + GALICIA)</span>
+        </div>
+        <span id="saldosLastSyncBadge" class="text-[10px] font-mono bg-black/25 px-2 py-0.5 rounded text-gray-200">Sin sincronizar</span>
+      </div>
+
+      <div class="p-3 space-y-3 bg-[#eef2f5]">
+        <!-- Barra de controles -->
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-[#a8b4be] shadow-sm">
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btnActualizarSaldos" onclick="actualizarSaldosAhora()" class="ios-btn-blue font-bold text-xs px-3.5 py-1.5 rounded flex items-center gap-1.5">
+              <span>🔄</span> <span>Actualizar Ahora</span>
+            </button>
+            <label class="flex items-center gap-1.5 text-[11px] font-bold text-gray-700 cursor-pointer select-none bg-gray-100 px-2.5 py-1 rounded border border-gray-300">
+              <input type="checkbox" id="chkAutoRefreshSaldos" onchange="toggleAutoRefreshSaldos(this.checked)" />
+              <span>⏱️ Auto cada 1h</span>
+            </label>
+            <label class="flex items-center gap-1 text-[11px] font-bold text-gray-700 bg-gray-100 px-2 py-1 rounded border border-gray-300">
+              <span>Umbral ($):</span>
+              <input type="number" id="inputUmbralSaldos" value="250000" step="50000" onchange="actualizarUmbralSaldos(this.value)" class="w-24 bg-white border border-gray-300 rounded px-1.5 py-0.5 font-mono text-[11px] text-right font-bold" />
+            </label>
+          </div>
+          <div class="text-right">
+            <span class="block text-[9px] font-bold text-gray-500 uppercase">Total Consolidado (5 cuentas)</span>
+            <span id="saldosTotalConsolidado" class="font-mono font-black text-base text-blue-900">$0,00</span>
+          </div>
+        </div>
+
+        <!-- Barra de progreso en vivo -->
+        <div id="saldosProgresoBox" class="hidden bg-white border border-blue-400 rounded-xl p-3 space-y-2 shadow-sm">
+          <div class="flex items-center justify-between gap-2">
+            <span id="saldosProgresoTexto" class="text-xs font-bold text-blue-900">Conectando con el bot local...</span>
+            <div class="flex items-center gap-2">
+              <span id="saldosProgresoPct" class="text-xs font-mono font-black text-blue-800">0%</span>
+              <button onclick="cancelarConsultaSaldos()" class="ios-btn-red text-[10px] font-bold px-2 py-0.5 rounded">✖ Cancelar</button>
+            </div>
+          </div>
+          <div class="w-full h-3 bg-gray-200 rounded-full overflow-hidden border border-gray-300">
+            <div id="saldosProgresoBar" class="h-full bg-gradient-to-r from-blue-500 to-blue-700 transition-all duration-300" style="width: 5%"></div>
+          </div>
+        </div>
+
+        <!-- Alertas / Errores parciales -->
+        <div id="saldosAlertasBox" class="hidden bg-amber-50 border border-amber-400 text-amber-900 rounded-xl px-3 py-2 text-[11px] font-semibold"></div>
+
+        <!-- Grilla de tarjetas de cuentas -->
+        <div id="saldosCardsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div class="col-span-full text-center text-gray-500 bg-white border border-dashed border-gray-300 rounded-xl py-10 text-xs">
+            Tocá <strong>🔄 Actualizar Ahora</strong> para consultar en vivo los saldos de tus cuentas BNA (Interbanking) y Galicia 288.
           </div>
         </div>
       </div>
@@ -1629,12 +1692,16 @@
       document.getElementById('sec-galicia').classList.add('hidden');
       document.getElementById('sec-verificador').classList.add('hidden');
       document.getElementById('sec-historial').classList.add('hidden');
+      document.getElementById('sec-saldos').classList.add('hidden');
       
       if (seccion === 'galicia') {
         document.getElementById('sec-galicia').classList.remove('hidden');
       } else if (seccion === 'historial') {
         document.getElementById('sec-historial').classList.remove('hidden');
         renderHistorial();
+      } else if (seccion === 'saldos') {
+        document.getElementById('sec-saldos').classList.remove('hidden');
+        inicializarSeccionSaldos();
       } else {
         document.getElementById('sec-verificador').classList.remove('hidden');
       }
@@ -3557,6 +3624,258 @@
           ${esError ? `❌ ${item}` : item}
         </li>
       `).join('');
+    }
+
+    // =========================================================================
+    // MONITOR DE SALDOS BANCARIOS (INTERBANKING BNA + GALICIA 288)
+    // =========================================================================
+    const SALDOS_STORAGE_KEY = 'portal_saldos_cache_v1';
+    const SALDOS_UMBRAL_KEY = 'portal_saldos_umbral_v1';
+    const SALDOS_AUTO_KEY = 'portal_saldos_autorefresh_v1';
+
+    let saldosState = {
+      saldos: [],
+      hora_actualizacion: null,
+      fecha_actualizacion: null,
+      umbral_minimo: 250000,
+      error_ib: null,
+      error_galicia: null
+    };
+    let saldosConsultando = false;
+    let saldosPollingTimer = null;
+    let saldosAutoRefreshTimer = null;
+    let saldosInicializado = false;
+
+    function inicializarSeccionSaldos() {
+      const savedUmbral = parseFloat(localStorage.getItem(SALDOS_UMBRAL_KEY));
+      if (!isNaN(savedUmbral) && savedUmbral >= 0) {
+        saldosState.umbral_minimo = savedUmbral;
+        const inpUmbral = document.getElementById('inputUmbralSaldos');
+        if (inpUmbral) inpUmbral.value = savedUmbral;
+      }
+
+      const savedAuto = localStorage.getItem(SALDOS_AUTO_KEY) === '1';
+      const chkAuto = document.getElementById('chkAutoRefreshSaldos');
+      if (chkAuto) chkAuto.checked = savedAuto;
+      if (savedAuto && !saldosAutoRefreshTimer) {
+        programarAutoRefreshSaldos(true);
+      }
+
+      if (!saldosInicializado) {
+        saldosInicializado = true;
+        try {
+          const cached = JSON.parse(localStorage.getItem(SALDOS_STORAGE_KEY) || 'null');
+          if (cached && Array.isArray(cached.saldos) && cached.saldos.length > 0) {
+            saldosState = { ...saldosState, ...cached, umbral_minimo: saldosState.umbral_minimo };
+            renderSaldosCards();
+          }
+        } catch (_) {}
+      }
+
+      cargarSaldosCacheDesdeBot();
+    }
+
+    async function cargarSaldosCacheDesdeBot() {
+      try {
+        const res = await fetch('http://127.0.0.1:5000/saldos', { method: 'GET' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && Array.isArray(data.saldos) && data.saldos.length > 0) {
+          saldosState = {
+            ...saldosState,
+            saldos: data.saldos,
+            hora_actualizacion: data.hora_actualizacion || saldosState.hora_actualizacion,
+            fecha_actualizacion: data.fecha_actualizacion || saldosState.fecha_actualizacion,
+            error_ib: data.error_ib || null,
+            error_galicia: data.error_galicia || null
+          };
+          localStorage.setItem(SALDOS_STORAGE_KEY, JSON.stringify(saldosState));
+          renderSaldosCards();
+        }
+      } catch (_) {
+        // Si el bot local está apagado, simplemente mantiene el último caché en localStorage
+      }
+    }
+
+    function actualizarUmbralSaldos(valor) {
+      const num = parseFloat(valor);
+      if (isNaN(num) || num < 0) return;
+      saldosState.umbral_minimo = num;
+      localStorage.setItem(SALDOS_UMBRAL_KEY, String(num));
+      renderSaldosCards();
+    }
+
+    function toggleAutoRefreshSaldos(activo) {
+      localStorage.setItem(SALDOS_AUTO_KEY, activo ? '1' : '0');
+      programarAutoRefreshSaldos(activo);
+    }
+
+    function programarAutoRefreshSaldos(activo) {
+      if (saldosAutoRefreshTimer) {
+        clearInterval(saldosAutoRefreshTimer);
+        saldosAutoRefreshTimer = null;
+      }
+      if (activo) {
+        saldosAutoRefreshTimer = setInterval(() => {
+          if (!saldosConsultando) actualizarSaldosAhora();
+        }, 60 * 60 * 1000);
+      }
+    }
+
+    function formatearPesoSaldos(num) {
+      const val = Number(num) || 0;
+      const signo = val < 0 ? '-$' : '$';
+      const absStr = Math.abs(val).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return `${signo} ${absStr}`;
+    }
+
+    function renderSaldosCards() {
+      const grid = document.getElementById('saldosCardsGrid');
+      const badgeSync = document.getElementById('saldosLastSyncBadge');
+      const totalEl = document.getElementById('saldosTotalConsolidado');
+      const alertasBox = document.getElementById('saldosAlertasBox');
+      if (!grid) return;
+
+      if (saldosState.hora_actualizacion) {
+        const fechaTxt = saldosState.fecha_actualizacion ? `${saldosState.fecha_actualizacion} ` : '';
+        badgeSync.textContent = `Última sync: ${fechaTxt}${saldosState.hora_actualizacion} hs`;
+      }
+
+      const warnings = [];
+      if (saldosState.error_ib) warnings.push(`⚠️ Interbanking: ${saldosState.error_ib}`);
+      if (saldosState.error_galicia) warnings.push(`⚠️ Galicia: ${saldosState.error_galicia}`);
+      if (warnings.length > 0) {
+        alertasBox.textContent = warnings.join('  |  ');
+        alertasBox.classList.remove('hidden');
+      } else {
+        alertasBox.classList.add('hidden');
+      }
+
+      if (!saldosState.saldos || saldosState.saldos.length === 0) {
+        totalEl.textContent = '$0,00';
+        return;
+      }
+
+      const umbral = Number(saldosState.umbral_minimo) || 250000;
+      let total = 0;
+
+      grid.innerHTML = saldosState.saldos.map(cta => {
+        const saldoNum = Number(cta.saldo_num) || 0;
+        const sinLectura = !cta.saldo_str || /no detectado|error|sin credenciales/i.test(cta.saldo_str);
+        if (!sinLectura) total += saldoNum;
+
+        let bgGradient = 'linear-gradient(135deg, #1e8449 0%, #114b2a 100%)';
+        let badge = '✅ NORMAL';
+        if (sinLectura) {
+          bgGradient = 'linear-gradient(135deg, #4b5563 0%, #1f2937 100%)';
+          badge = '⚠️ SIN LECTURA';
+        } else if (saldoNum < 0) {
+          bgGradient = 'linear-gradient(135deg, #c0392b 0%, #78281f 100%)';
+          badge = '🚨 DESCUBIERTO';
+        } else if (saldoNum < umbral) {
+          bgGradient = 'linear-gradient(135deg, #d35400 0%, #b9770e 100%)';
+          badge = '⚠️ SALDO BAJO';
+        }
+
+        return `
+          <div class="rounded-xl p-4 text-white shadow-md flex flex-col justify-between min-h-[145px]" style="background: ${bgGradient};">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-black uppercase tracking-wider bg-black/25 px-2 py-0.5 rounded">${escapeHtml(cta.banco || '')}</span>
+              <span class="text-[10px] font-bold bg-black/25 px-2 py-0.5 rounded">${badge}</span>
+            </div>
+            <div class="my-1.5">
+              <div class="text-lg font-black leading-tight">Cuenta ${escapeHtml(cta.apodo || '')}</div>
+              <div class="text-[11px] font-mono opacity-80">N° ${escapeHtml(cta.cuenta || '')}</div>
+            </div>
+            <div class="text-2xl font-black font-mono tracking-tight mt-1">${escapeHtml(cta.saldo_str || 'No detectado')}</div>
+          </div>
+        `;
+      }).join('');
+
+      totalEl.textContent = formatearPesoSaldos(total);
+    }
+
+    async function cancelarConsultaSaldos() {
+      try {
+        await fetch('http://127.0.0.1:5000/cancelar-proceso', { method: 'POST' });
+      } catch (_) {}
+    }
+
+    async function actualizarSaldosAhora() {
+      if (saldosConsultando) return;
+      saldosConsultando = true;
+
+      const btn = document.getElementById('btnActualizarSaldos');
+      const boxProg = document.getElementById('saldosProgresoBox');
+      const txtProg = document.getElementById('saldosProgresoTexto');
+      const pctProg = document.getElementById('saldosProgresoPct');
+      const barProg = document.getElementById('saldosProgresoBar');
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span>⏳</span> <span>Consultando...</span>';
+      }
+      boxProg.classList.remove('hidden');
+      txtProg.textContent = 'Iniciando consulta paralela (Interbanking + Galicia)...';
+      pctProg.textContent = '10%';
+      barProg.style.width = '10%';
+
+      saldosPollingTimer = setInterval(async () => {
+        try {
+          const stRes = await fetch('http://127.0.0.1:5000/estado-bot');
+          if (!stRes.ok) return;
+          const st = await stRes.json();
+          if (st.estado_texto) txtProg.textContent = st.estado_texto;
+          if (typeof st.progreso === 'number') {
+            const pct = Math.max(5, Math.min(100, st.progreso));
+            pctProg.textContent = `${pct}%`;
+            barProg.style.width = `${pct}%`;
+          }
+          if (st.solicitando_token) {
+            mostrarModalToken();
+          }
+        } catch (_) {}
+      }, 900);
+
+      try {
+        const res = await fetch('http://127.0.0.1:5000/consultar-saldos', { method: 'POST' });
+        const raw = await res.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch (_) { data = { detail: raw }; }
+
+        if (!res.ok) {
+          throw new Error(data.detail || `Error HTTP ${res.status}`);
+        }
+
+        saldosState = {
+          ...saldosState,
+          saldos: data.saldos || [],
+          hora_actualizacion: data.hora_actualizacion || new Date().toLocaleTimeString('es-AR'),
+          fecha_actualizacion: data.fecha_actualizacion || new Date().toLocaleDateString('es-AR'),
+          error_ib: data.error_ib || null,
+          error_galicia: data.error_galicia || null
+        };
+        localStorage.setItem(SALDOS_STORAGE_KEY, JSON.stringify(saldosState));
+        renderSaldosCards();
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        if (/failed to fetch/i.test(msg)) {
+          alert('❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\n\nAsegurate de tener ejecutando iniciar_en_segundo_plano.bat y de haber actualizado server_bot.py.');
+        } else {
+          alert(`❌ Error al consultar saldos:\n${msg}`);
+        }
+      } finally {
+        saldosConsultando = false;
+        if (saldosPollingTimer) {
+          clearInterval(saldosPollingTimer);
+          saldosPollingTimer = null;
+        }
+        boxProg.classList.add('hidden');
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<span>🔄</span> <span>Actualizar Ahora</span>';
+        }
+      }
     }
   </script>
 </body>
