@@ -8,6 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏋🏿‍♂️</text></svg>">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
   <style>
     body {
@@ -341,31 +342,38 @@
 </head>
 <body class="min-h-screen flex p-2 gap-0 overflow-hidden">
 
-  <!-- PANTALLA DE BLOQUEO CON CONTRASEÑA -->
+  <!-- PANTALLA DE BLOQUEO CON CONTRASEÑA (SUPABASE AUTH) -->
   <div id="pantallaBloqueoPortal">
     <div class="ios-window w-full max-w-xs shadow-2xl">
       <div class="ios-title-bar">
         <span class="flex items-center gap-1.5 text-xs">
           <span>🔒</span> <span>MEGA PORTAL ANIMAL</span>
         </span>
-        <span class="text-[10px] text-gray-300 font-normal">Acceso Privado</span>
+        <span class="text-[10px] text-gray-300 font-normal">Supabase Cloud</span>
       </div>
-      <form id="formClavePortal" onsubmit="verificarClavePortal(event)" class="p-4 space-y-3 bg-[#f7f9fa] font-sans">
+      <form id="formClavePortal" onsubmit="verificarClavePortal(event)" class="p-4 space-y-2.5 bg-[#f7f9fa] font-sans">
         <p class="text-[11px] text-gray-700 font-bold text-center">
-          Ingresá la contraseña para entrar al portal:
+          Iniciá sesión para entrar y sincronizar tus pagos:
         </p>
-        <div class="flex gap-1">
-          <input type="password" id="inputClavePortal" autocomplete="current-password" class="flex-1 font-mono text-xs px-2.5 py-1.5 bg-white rounded" placeholder="Contraseña..." autofocus />
-          <button type="button" onclick="toggleVerClavePortal()" id="btnVerClavePortal" class="ios-btn px-2 text-xs" title="Mostrar / ocultar contraseña">👁️</button>
+        <div class="space-y-0.5">
+          <label for="inputEmailPortal" class="text-[10px] font-bold text-gray-600 block">📧 Email:</label>
+          <input type="text" id="inputEmailPortal" autocomplete="username" class="w-full font-mono text-xs px-2.5 py-1.5 bg-white rounded" placeholder="tu@email.com" />
+        </div>
+        <div class="space-y-0.5">
+          <label for="inputClavePortal" class="text-[10px] font-bold text-gray-600 block">🔑 Contraseña:</label>
+          <div class="flex gap-1">
+            <input type="password" id="inputClavePortal" autocomplete="current-password" class="flex-1 font-mono text-xs px-2.5 py-1.5 bg-white rounded" placeholder="Contraseña..." autofocus />
+            <button type="button" onclick="toggleVerClavePortal()" id="btnVerClavePortal" class="ios-btn px-2 text-xs" title="Mostrar / ocultar contraseña">👁️</button>
+          </div>
         </div>
         <label class="flex items-center gap-1.5 text-[11px] text-gray-700 cursor-pointer select-none">
           <input type="checkbox" id="chkRecordarPortal" class="rounded" />
           <span>Recordar en esta PC</span>
         </label>
         <p id="msgErrorClavePortal" class="hidden text-[11px] text-red-700 font-bold text-center bg-red-50 border border-red-300 rounded py-1 px-2">
-          ❌ Contraseña incorrecta
+          ❌ Credenciales incorrectas
         </p>
-        <button type="submit" class="ios-btn-blue w-full py-1.5 text-xs font-bold uppercase rounded">
+        <button type="submit" id="btnIngresarPortal" class="ios-btn-blue w-full py-1.5 text-xs font-bold uppercase rounded">
           🔓 Ingresar
         </button>
       </form>
@@ -568,9 +576,10 @@
         <span>🏋🏿‍♂️</span>
         <span>MEGA PORTAL ANIMAL</span>
       </div>
-      <div class="flex items-center gap-1.5">
-        <span class="text-[10px] text-gray-300 font-normal">iOS 6</span>
-        <button onclick="bloquearPortal()" class="btn-sq-micro" title="Bloquear portal (volver a pedir contraseña)">🔒</button>
+      <div class="flex items-center gap-1">
+        <span id="cloudSyncBadge" class="text-[9px] text-gray-200 font-mono bg-black/25 px-1.5 py-0.5 rounded" title="Estado de sincronización con Supabase">☁️ Local</span>
+        <button onclick="recargarDesdeSupabaseManual()" class="btn-sq-micro" title="Recargar datos desde Supabase">🔄</button>
+        <button onclick="bloquearPortal()" class="btn-sq-micro" title="Cerrar sesión y bloquear portal">🔒</button>
       </div>
     </div>
 
@@ -951,6 +960,7 @@
               <button onclick="exportarRespaldoJSON()" class="ios-btn font-bold text-xs py-1 px-3">💾 EXPORTAR (.JSON)</button>
               <button onclick="document.getElementById('jsonRespaldoInput').click()" class="ios-btn font-bold text-xs py-1 px-3">📂 IMPORTAR (.JSON)</button>
               <input type="file" id="jsonRespaldoInput" accept=".json" class="hidden" onchange="importarRespaldoJSON(event)" />
+              <button onclick="subirTodoLocalASupabaseManual()" class="ios-btn-green font-bold text-xs py-1 px-3" title="Subir / fusionar todos los pagos y lotes actuales a Supabase">☁️ SUBIR A SUPABASE</button>
 
               <button onclick="exportarHistorialExcel()" class="ios-btn font-bold text-xs py-1 px-3">📋 COPIAR FILTRADOS</button>
               <button onclick="eliminarPagosFiltrados()" class="ios-btn-red text-xs py-1 px-2.5 rounded font-bold" title="Borrar únicamente los pagos visibles">🗑️ Borrar Filtrados</button>
@@ -1091,100 +1101,139 @@
     let idHistorialEnEdicion = null;
     let idHistorialRecienEditado = null;
 
-    const PORTAL_AUTH_SALT = 'MPA_PORTAL_V1::';
-    const PORTAL_AUTH_HASH = '7ab0e31d012c97b29bdbbd21df759474f74ad38e00184c22688dce3d48ba7214';
-    const PORTAL_REMEMBER_KEY = 'megaPortalAnimalRememberHash';
+    // --- SUPABASE CLOUD CONFIG & AUTH ---
+    const SUPABASE_URL = 'https://sspqyfikjejylicmczjk.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_hplsUQ6Bed67XiqijvnnWQ_1QVM-YgB';
+    const PORTAL_REMEMBER_KEY = 'megaPortalAnimalRememberCloud';
+    const PORTAL_SESSION_KEY = 'megaPortalAnimalSessionUnlocked';
+    const PORTAL_LAST_EMAIL_KEY = 'megaPortalAnimalLastEmail';
 
-    function sha256FallbackHex(ascii) {
-      function rightRotate(v, amount) { return (v >>> amount) | (v << (32 - amount)); }
-      const bytes = new TextEncoder().encode(ascii);
-      const words = [];
-      for (let i = 0; i < bytes.length; i++) words[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
-      words[bytes.length >> 2] |= 0x80 << (24 - (bytes.length % 4) * 8);
-      const totalWords = (((bytes.length + 8) >> 6) + 1) * 16;
-      while (words.length < totalWords) words.push(0);
-      const bitLen = bytes.length * 8;
-      words[totalWords - 2] = Math.floor(bitLen / 0x100000000);
-      words[totalWords - 1] = bitLen >>> 0;
+    let supabaseClient = null;
+    let supabaseUser = null;
+    let syncEstadoTimer = null;
 
-      const K = [
-        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
-      ];
-      let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-      const w = new Array(64);
-      for (let i = 0; i < words.length; i += 16) {
-        for (let j = 0; j < 16; j++) w[j] = words[i + j] || 0;
-        for (let j = 16; j < 64; j++) {
-          const s0 = rightRotate(w[j-15], 7) ^ rightRotate(w[j-15], 18) ^ (w[j-15] >>> 3);
-          const s1 = rightRotate(w[j-2], 17) ^ rightRotate(w[j-2], 19) ^ (w[j-2] >>> 10);
-          w[j] = (w[j-16] + s0 + w[j-7] + s1) >>> 0;
-        }
-        let [a, b, c, d, e, f, g, h] = H;
-        for (let j = 0; j < 64; j++) {
-          const S1 = rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25);
-          const ch = (e & f) ^ ((~e) & g);
-          const temp1 = (h + S1 + ch + K[j] + w[j]) >>> 0;
-          const S0 = rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22);
-          const maj = (a & b) ^ (a & c) ^ (b & c);
-          const temp2 = (S0 + maj) >>> 0;
-          h = g; g = f; f = e; e = (d + temp1) >>> 0;
-          d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
-        }
-        H = H.map((v, idx) => (v + [a, b, c, d, e, f, g, h][idx]) >>> 0);
+    if (window.supabase && typeof window.supabase.createClient === 'function') {
+      try {
+        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+      } catch (e) {
+        console.error('Error inicializando Supabase:', e);
       }
-      return H.map(v => v.toString(16).padStart(8, '0')).join('');
     }
 
-    async function calcularHashClavePortal(texto) {
-      const combinado = PORTAL_AUTH_SALT + texto;
-      if (window.crypto && window.crypto.subtle) {
-        try {
-          const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(combinado));
-          return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-        } catch (e) {}
-      }
-      return sha256FallbackHex(combinado);
+    function setEstadoSyncNube(texto, colorClass = 'text-gray-200') {
+      const badge = document.getElementById('cloudSyncBadge');
+      if (!badge) return;
+      badge.textContent = texto;
+      badge.className = `text-[9px] font-mono bg-black/25 px-1.5 py-0.5 rounded ${colorClass}`;
     }
 
-    function inicializarBloqueoPortal() {
+    function mostrarPantallaBloqueo() {
       const overlay = document.getElementById('pantallaBloqueoPortal');
       if (!overlay) return;
-      if (localStorage.getItem(PORTAL_REMEMBER_KEY) === PORTAL_AUTH_HASH) {
-        overlay.style.display = 'none';
-      } else {
-        overlay.style.display = 'flex';
-        const inp = document.getElementById('inputClavePortal');
-        if (inp) setTimeout(() => inp.focus(), 50);
+      overlay.style.display = 'flex';
+      const inpEmail = document.getElementById('inputEmailPortal');
+      const inpClave = document.getElementById('inputClavePortal');
+      const savedEmail = localStorage.getItem(PORTAL_LAST_EMAIL_KEY) || '';
+      if (inpEmail && savedEmail && !inpEmail.value) inpEmail.value = savedEmail;
+      setTimeout(() => {
+        if (inpEmail && !inpEmail.value.trim()) inpEmail.focus();
+        else if (inpClave) inpClave.focus();
+      }, 50);
+    }
+
+    function ocultarPantallaBloqueo() {
+      const overlay = document.getElementById('pantallaBloqueoPortal');
+      if (overlay) overlay.style.display = 'none';
+    }
+
+    async function inicializarBloqueoPortal() {
+      const recordar = localStorage.getItem(PORTAL_REMEMBER_KEY) === '1';
+      const desbloqueadoEnSesion = sessionStorage.getItem(PORTAL_SESSION_KEY) === '1';
+
+      if (!supabaseClient) {
+        setEstadoSyncNube('⚠️ Sin SDK', 'text-amber-300');
+        mostrarPantallaBloqueo();
+        return;
       }
+
+      try {
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (session && session.user && (recordar || desbloqueadoEnSesion)) {
+          supabaseUser = session.user;
+          ocultarPantallaBloqueo();
+          await cargarTodoDesdeSupabase();
+          return;
+        }
+        if (session && !recordar && !desbloqueadoEnSesion) {
+          await supabaseClient.auth.signOut();
+        }
+      } catch (e) {
+        console.error('Error verificando sesión Supabase:', e);
+      }
+
+      supabaseUser = null;
+      mostrarPantallaBloqueo();
     }
 
     async function verificarClavePortal(event) {
       event.preventDefault();
-      const inp = document.getElementById('inputClavePortal');
+      const inpEmail = document.getElementById('inputEmailPortal');
+      const inpClave = document.getElementById('inputClavePortal');
       const errEl = document.getElementById('msgErrorClavePortal');
       const chkRecordar = document.getElementById('chkRecordarPortal');
-      const hashIngresado = await calcularHashClavePortal(inp.value);
+      const btnIngresar = document.getElementById('btnIngresarPortal');
 
-      if (hashIngresado === PORTAL_AUTH_HASH) {
+      const email = (inpEmail ? inpEmail.value : '').trim();
+      const password = inpClave ? inpClave.value : '';
+
+      if (!email || !password) {
+        errEl.textContent = '❌ Ingresá tu email y contraseña';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      if (!supabaseClient) {
+        errEl.textContent = '❌ No se pudo cargar el conector de Supabase (verificá tu conexión)';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      btnIngresar.disabled = true;
+      btnIngresar.textContent = '⏳ Verificando...';
+      errEl.classList.add('hidden');
+
+      try {
+        const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+        if (error || !data || !data.user) {
+          const msg = (error && error.message) ? error.message : 'Credenciales incorrectas';
+          errEl.textContent = msg.toLowerCase().includes('invalid')
+            ? '❌ Email o contraseña incorrectos'
+            : `❌ ${msg}`;
+          errEl.classList.remove('hidden');
+          inpClave.select();
+          inpClave.focus();
+          return;
+        }
+
+        supabaseUser = data.user;
+        localStorage.setItem(PORTAL_LAST_EMAIL_KEY, email);
+        sessionStorage.setItem(PORTAL_SESSION_KEY, '1');
         if (chkRecordar && chkRecordar.checked) {
-          localStorage.setItem(PORTAL_REMEMBER_KEY, PORTAL_AUTH_HASH);
+          localStorage.setItem(PORTAL_REMEMBER_KEY, '1');
         } else {
           localStorage.removeItem(PORTAL_REMEMBER_KEY);
         }
-        errEl.classList.add('hidden');
-        inp.value = '';
-        document.getElementById('pantallaBloqueoPortal').style.display = 'none';
-      } else {
+
+        inpClave.value = '';
+        ocultarPantallaBloqueo();
+        await cargarTodoDesdeSupabase();
+      } catch (e) {
+        console.error('Error en login Supabase:', e);
+        errEl.textContent = '❌ Error de red al conectar con Supabase';
         errEl.classList.remove('hidden');
-        inp.select();
-        inp.focus();
+      } finally {
+        btnIngresar.disabled = false;
+        btnIngresar.textContent = '🔓 Ingresar';
       }
     }
 
@@ -1195,8 +1244,14 @@
       inp.focus();
     }
 
-    function bloquearPortal() {
+    async function bloquearPortal() {
       localStorage.removeItem(PORTAL_REMEMBER_KEY);
+      sessionStorage.removeItem(PORTAL_SESSION_KEY);
+      supabaseUser = null;
+      if (supabaseClient) {
+        try { await supabaseClient.auth.signOut(); } catch (e) {}
+      }
+      setEstadoSyncNube('🔒 Bloqueado', 'text-gray-300');
       const inp = document.getElementById('inputClavePortal');
       const errEl = document.getElementById('msgErrorClavePortal');
       const chkRecordar = document.getElementById('chkRecordarPortal');
@@ -1206,23 +1261,223 @@
       }
       if (errEl) errEl.classList.add('hidden');
       if (chkRecordar) chkRecordar.checked = false;
-      document.getElementById('pantallaBloqueoPortal').style.display = 'flex';
-      if (inp) setTimeout(() => inp.focus(), 50);
+      mostrarPantallaBloqueo();
     }
 
-    inicializarBloqueoPortal();
+    // --- SINCRONIZACIÓN DE DATOS CON SUPABASE ---
+    function mapearPagoParaSupabase(item) {
+      return {
+        id: String(item.id),
+        user_id: supabaseUser.id,
+        fecha: String(item.fecha || ''),
+        lote: String(item.lote || ''),
+        cuit: String(item.cuit || ''),
+        beneficiario: String(item.beneficiario || ''),
+        importe: String(item.importe || '0,00'),
+        cbu: String(item.cbu || ''),
+        cuenta: String(item.cuenta || 'S/D'),
+        updated_at: new Date().toISOString()
+      };
+    }
+
+    async function subirPagosASupabase(registros) {
+      if (!supabaseClient || !supabaseUser || !registros || registros.length === 0) return;
+      setEstadoSyncNube('🔄 Guardando...', 'text-amber-300');
+      try {
+        const filas = registros.map(mapearPagoParaSupabase);
+        const chunkSize = 500;
+        for (let i = 0; i < filas.length; i += chunkSize) {
+          const chunk = filas.slice(i, i + chunkSize);
+          const { error } = await supabaseClient
+            .from('historial_pagos')
+            .upsert(chunk, { onConflict: 'id' });
+          if (error) throw error;
+        }
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+      } catch (e) {
+        console.error('Error subiendo pagos a Supabase:', e);
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+      }
+    }
+
+    async function eliminarPagosDeSupabasePorIds(ids) {
+      if (!supabaseClient || !supabaseUser || !ids || ids.length === 0) return;
+      setEstadoSyncNube('🔄 Borrando...', 'text-amber-300');
+      try {
+        const strIds = ids.map(x => String(x));
+        const chunkSize = 200;
+        for (let i = 0; i < strIds.length; i += chunkSize) {
+          const chunk = strIds.slice(i, i + chunkSize);
+          const { error } = await supabaseClient
+            .from('historial_pagos')
+            .delete()
+            .eq('user_id', supabaseUser.id)
+            .in('id', chunk);
+          if (error) throw error;
+        }
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+      } catch (e) {
+        console.error('Error eliminando pagos en Supabase:', e);
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+      }
+    }
+
+    async function vaciarHistorialEnSupabase() {
+      if (!supabaseClient || !supabaseUser) return;
+      setEstadoSyncNube('🔄 Vaciando...', 'text-amber-300');
+      try {
+        const { error } = await supabaseClient
+          .from('historial_pagos')
+          .delete()
+          .eq('user_id', supabaseUser.id);
+        if (error) throw error;
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+      } catch (e) {
+        console.error('Error vaciando historial en Supabase:', e);
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+      }
+    }
+
+    async function sincronizarEstadoPortalNube() {
+      if (!supabaseClient || !supabaseUser) return;
+      setEstadoSyncNube('🔄 Guardando...', 'text-amber-300');
+      try {
+        const payload = {
+          user_id: supabaseUser.id,
+          lotes_consolidados: lotesConsolidados,
+          contador_lotes: contadorLotes,
+          contador_manuales: contadorManuales,
+          contador_galicia: contadorGalicia,
+          contador_galicia_manual: contadorGaliciaManual,
+          fecha_seleccionada: fechaSeleccionada.toISOString(),
+          orden_historial_campo: ordenHistorialCampo,
+          orden_historial_direccion: ordenHistorialDireccion,
+          updated_at: new Date().toISOString()
+        };
+        const { error } = await supabaseClient
+          .from('estado_portal')
+          .upsert(payload, { onConflict: 'user_id' });
+        if (error) throw error;
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+      } catch (e) {
+        console.error('Error guardando estado_portal en Supabase:', e);
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+      }
+    }
+
+    function programarSyncEstadoPortal() {
+      if (!supabaseClient || !supabaseUser) return;
+      clearTimeout(syncEstadoTimer);
+      syncEstadoTimer = setTimeout(() => {
+        sincronizarEstadoPortalNube();
+      }, 600);
+    }
+
+    async function cargarTodoDesdeSupabase() {
+      if (!supabaseClient || !supabaseUser) return;
+      setEstadoSyncNube('🔄 Sincronizando...', 'text-amber-300');
+      try {
+        // 1. Traer TODOS los pagos del historial (paginando de a 1000)
+        let todosPagos = [];
+        let desde = 0;
+        const pageSize = 1000;
+        while (true) {
+          const { data, error } = await supabaseClient
+            .from('historial_pagos')
+            .select('id, fecha, lote, cuit, beneficiario, importe, cbu, cuenta')
+            .eq('user_id', supabaseUser.id)
+            .range(desde, desde + pageSize - 1);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          todosPagos = todosPagos.concat(data);
+          if (data.length < pageSize) break;
+          desde += pageSize;
+        }
+
+        // 2. Traer estado del portal (lotes consolidados, contadores, fecha)
+        const { data: estadoNube, error: errEstado } = await supabaseClient
+          .from('estado_portal')
+          .select('*')
+          .eq('user_id', supabaseUser.id)
+          .maybeSingle();
+        if (errEstado) throw errEstado;
+
+        const nubeVacia = todosPagos.length === 0 && !estadoNube;
+        const hayDatosLocales = historialPagos.length > 0 || lotesConsolidados.length > 0;
+
+        if (nubeVacia && hayDatosLocales) {
+          // Primera vez conectando: subir automáticamente los datos que ya tenía el usuario en esta PC
+          setEstadoSyncNube('☁️ Migrando...', 'text-blue-300');
+          if (historialPagos.length > 0) await subirPagosASupabase(historialPagos);
+          await sincronizarEstadoPortalNube();
+          setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+          return;
+        }
+
+        // Aplicar datos de la nube
+        historialPagos = todosPagos.map(row => ({
+          id: row.id,
+          fecha: row.fecha || '',
+          lote: row.lote || '',
+          cuit: row.cuit || '',
+          beneficiario: row.beneficiario || '',
+          importe: row.importe || '0,00',
+          cbu: row.cbu || '',
+          cuenta: row.cuenta || 'S/D'
+        }));
+
+        if (estadoNube) {
+          lotesConsolidados = Array.isArray(estadoNube.lotes_consolidados) ? estadoNube.lotes_consolidados : [];
+          contadorLotes = estadoNube.contador_lotes || 1;
+          contadorManuales = estadoNube.contador_manuales || 1;
+          contadorGalicia = estadoNube.contador_galicia || 1;
+          contadorGaliciaManual = estadoNube.contador_galicia_manual || 1;
+          if (estadoNube.fecha_seleccionada) fechaSeleccionada = new Date(estadoNube.fecha_seleccionada);
+          if (estadoNube.orden_historial_campo) ordenHistorialCampo = estadoNube.orden_historial_campo;
+          if (estadoNube.orden_historial_direccion) ordenHistorialDireccion = estadoNube.orden_historial_direccion;
+        }
+
+        guardarSoloLocalStorage();
+        const todayISO = fechaSeleccionada.toISOString().split('T')[0];
+        document.getElementById('datePicker').value = todayISO;
+        actualizarFormatoFechaHeader();
+        renderConsolidadoDiario();
+        renderHistorial();
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+      } catch (e) {
+        console.error('Error cargando desde Supabase:', e);
+        setEstadoSyncNube('⚠️ Solo local', 'text-red-300');
+      }
+    }
+
+    async function recargarDesdeSupabaseManual() {
+      if (!supabaseClient || !supabaseUser) {
+        return alert('Iniciá sesión primero para sincronizar con Supabase.');
+      }
+      await cargarTodoDesdeSupabase();
+    }
+
+    async function subirTodoLocalASupabaseManual() {
+      if (!supabaseClient || !supabaseUser) {
+        return alert('Iniciá sesión primero para subir tus datos a Supabase.');
+      }
+      if (!confirm(`¿Subir los ${historialPagos.length} pagos del historial y ${lotesConsolidados.length} lotes del consolidado actual a Supabase?`)) return;
+      if (historialPagos.length > 0) await subirPagosASupabase(historialPagos);
+      await sincronizarEstadoPortalNube();
+      alert('¡Todo sincronizado con Supabase con éxito!');
+    }
 
     window.onload = function() {
-      inicializarBloqueoPortal();
       cargarDatosLocalStorage();
       const todayISO = fechaSeleccionada.toISOString().split('T')[0];
       document.getElementById('datePicker').value = todayISO;
       actualizarFormatoFechaHeader();
       renderConsolidadoDiario();
       renderHistorial();
+      inicializarBloqueoPortal();
     };
 
-    function guardarDatosLocalStorage() {
+    function guardarSoloLocalStorage() {
       const estadoApp = {
         lotesConsolidados,
         historialPagos,
@@ -1235,6 +1490,11 @@
         ordenHistorialDireccion
       };
       localStorage.setItem('megaPortalAnimalState', JSON.stringify(estadoApp));
+    }
+
+    function guardarDatosLocalStorage() {
+      guardarSoloLocalStorage();
+      programarSyncEstadoPortal();
     }
 
     function cargarDatosLocalStorage() {
@@ -2091,6 +2351,7 @@
 
       const fechaHeader = obtenerFechaFormatted();
       let agregadosCount = 0;
+      const nuevosAgregados = [];
 
       lotesConsolidados.forEach(lote => {
         let ultimaCuenta = "";
@@ -2100,8 +2361,8 @@
 
           if (!d.enviadoAHistorial) {
             let impHistorial = d.esGaliciaManualUSD ? `US$ ${d.importe}` : d.importe;
-            historialPagos.push({
-              id: Date.now() + Math.random(),
+            const nuevoPago = {
+              id: String(Date.now() + Math.random()),
               fecha: fechaHeader,
               lote: lote.nombre,
               cuit: d.cuit || '',
@@ -2109,7 +2370,9 @@
               importe: impHistorial,
               cbu: d.cbu || '',
               cuenta: ultimaCuenta || 'S/D'
-            });
+            };
+            historialPagos.push(nuevoPago);
+            nuevosAgregados.push(nuevoPago);
 
             d.enviadoAHistorial = true;
             agregadosCount++;
@@ -2118,6 +2381,7 @@
       });
 
       guardarDatosLocalStorage();
+      subirPagosASupabase(nuevosAgregados);
       renderConsolidadoDiario();
       renderHistorial();
       alert(`¡Se agregaron ${agregadosCount} pago(s) colgado(s) al Historial General con éxito, máquina!`);
@@ -2172,8 +2436,10 @@
           if (!datosImportados.historialPagos) return alert("El archivo no tiene un formato de respaldo válido.");
 
           if (confirm(`Se encontraron ${datosImportados.historialPagos.length} registros. ¿Deseás fusionarlos con tu historial?`)) {
-            const idsExistentes = new Set(historialPagos.map(h => h.id));
-            const nuevos = datosImportados.historialPagos.filter(h => !idsExistentes.has(h.id));
+            const idsExistentes = new Set(historialPagos.map(h => String(h.id)));
+            const nuevos = datosImportados.historialPagos
+              .map((h, idx) => (h && h.id !== undefined && h.id !== null ? { ...h, id: String(h.id) } : { ...h, id: String(Date.now() + idx + Math.random()) }))
+              .filter(h => !idsExistentes.has(String(h.id)));
             historialPagos = [...historialPagos, ...nuevos];
             
             if (datosImportados.lotesConsolidados && datosImportados.lotesConsolidados.length > 0) {
@@ -2183,6 +2449,7 @@
             }
 
             guardarDatosLocalStorage();
+            subirPagosASupabase(nuevos);
             renderConsolidadoDiario();
             renderHistorial();
             alert(`¡Se importaron ${nuevos.length} pagos nuevos con éxito!`);
@@ -2333,8 +2600,10 @@
 
     function confirmarImportacionExcel() {
       if (datosMemoriaExcel.length === 0) return;
-      historialPagos = [...historialPagos, ...datosMemoriaExcel];
+      const loteImportado = datosMemoriaExcel.map(item => ({ ...item, id: String(item.id) }));
+      historialPagos = [...historialPagos, ...loteImportado];
       guardarDatosLocalStorage();
+      subirPagosASupabase(loteImportado);
       datosMemoriaExcel = [];
       document.getElementById('panelPrevisualizacionExcel').classList.add('hidden');
       renderHistorial();
@@ -2717,6 +2986,7 @@
       idHistorialRecienEditado = registro.id;
       cerrarModalEditarHistorial();
       guardarDatosLocalStorage();
+      subirPagosASupabase([registro]);
       renderHistorial();
 
       setTimeout(() => {
@@ -2798,9 +3068,11 @@
       const cant = seleccionadosHistorial.size;
       if (cant === 0) return alert("Seleccioná al menos un pago del historial para borrar.");
       if (confirm(`¿Querés eliminar los ${cant} pago${cant === 1 ? '' : 's'} seleccionado${cant === 1 ? '' : 's'} del historial?`)) {
+        const idsAEliminar = Array.from(seleccionadosHistorial);
         historialPagos = historialPagos.filter(item => !seleccionadosHistorial.has(String(item.id)));
         seleccionadosHistorial.clear();
         guardarDatosLocalStorage();
+        eliminarPagosDeSupabasePorIds(idsAEliminar);
         renderHistorial();
       }
     }
@@ -2897,6 +3169,7 @@
         seleccionadosHistorial.delete(String(id));
         historialPagos = historialPagos.filter(item => String(item.id) !== String(id));
         guardarDatosLocalStorage();
+        eliminarPagosDeSupabasePorIds([String(id)]);
         renderHistorial();
       }
     }
@@ -2909,6 +3182,7 @@
         idsAEliminar.forEach(id => seleccionadosHistorial.delete(id));
         historialPagos = historialPagos.filter(item => !idsAEliminar.has(String(item.id)));
         guardarDatosLocalStorage();
+        eliminarPagosDeSupabasePorIds(Array.from(idsAEliminar));
         renderHistorial();
       }
     }
@@ -2918,6 +3192,7 @@
         historialPagos = [];
         seleccionadosHistorial.clear();
         guardarDatosLocalStorage();
+        vaciarHistorialEnSupabase();
         renderHistorial();
       }
     }
