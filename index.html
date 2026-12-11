@@ -577,7 +577,7 @@
         <span>MEGA PORTAL ANIMAL</span>
       </div>
       <div class="flex items-center gap-1">
-        <span id="cloudSyncBadge" class="text-[9px] text-gray-200 font-mono bg-black/25 px-1.5 py-0.5 rounded" title="Estado de sincronización con Supabase">☁️ Local</span>
+        <span id="cloudSyncBadge" onclick="verEstadoSupabase()" class="text-[9px] text-gray-200 font-mono bg-black/25 px-1.5 py-0.5 rounded cursor-pointer hover:bg-black/40" title="Clic para ver estado de Supabase">☁️ Local</span>
         <button onclick="recargarDesdeSupabaseManual()" class="btn-sq-micro" title="Recargar datos desde Supabase">🔄</button>
         <button onclick="bloquearPortal()" class="btn-sq-micro" title="Cerrar sesión y bloquear portal">🔒</button>
       </div>
@@ -1111,20 +1111,56 @@
     let supabaseClient = null;
     let supabaseUser = null;
     let syncEstadoTimer = null;
+    let ultimoErrorSupabase = '';
 
     if (window.supabase && typeof window.supabase.createClient === 'function') {
       try {
         supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
       } catch (e) {
         console.error('Error inicializando Supabase:', e);
+        ultimoErrorSupabase = String(e && e.message ? e.message : e);
       }
     }
 
-    function setEstadoSyncNube(texto, colorClass = 'text-gray-200') {
+    function formatSupabaseError(e) {
+      if (!e) return 'Error desconocido';
+      const parts = [];
+      if (e.code) parts.push(`[${e.code}]`);
+      if (e.message) parts.push(e.message);
+      if (e.details) parts.push(e.details);
+      if (e.hint) parts.push(`Hint: ${e.hint}`);
+      return parts.join(' - ') || String(e);
+    }
+
+    function setEstadoSyncNube(texto, colorClass = 'text-gray-200', detalleError = null) {
+      if (detalleError !== null) ultimoErrorSupabase = detalleError;
+      else if (texto.includes('Nube OK')) ultimoErrorSupabase = '';
       const badge = document.getElementById('cloudSyncBadge');
       if (!badge) return;
       badge.textContent = texto;
-      badge.className = `text-[9px] font-mono bg-black/25 px-1.5 py-0.5 rounded ${colorClass}`;
+      badge.className = `text-[9px] font-mono bg-black/25 px-1.5 py-0.5 rounded cursor-pointer hover:bg-black/40 ${colorClass}`;
+      badge.title = ultimoErrorSupabase
+        ? `Error Supabase: ${ultimoErrorSupabase} (clic para ver detalle)`
+        : 'Conectado a Supabase (clic para ver estado)';
+    }
+
+    function verEstadoSupabase() {
+      const usuarioStr = supabaseUser ? supabaseUser.email : 'No logueado';
+      if (ultimoErrorSupabase) {
+        alert(
+          `⚠️ Error de sincronización con Supabase\n\n` +
+          `Usuario: ${usuarioStr}\n` +
+          `Detalle: ${ultimoErrorSupabase}\n\n` +
+          `Verificá que hayas ejecutado el SQL de creación de tablas (historial_pagos y estado_portal) en el SQL Editor de Supabase.`
+        );
+      } else {
+        alert(
+          `✅ Estado de Supabase\n\n` +
+          `Usuario: ${usuarioStr}\n` +
+          `Pagos en historial: ${historialPagos.length}\n` +
+          `Lotes en consolidado: ${lotesConsolidados.length}`
+        );
+      }
     }
 
     function mostrarPantallaBloqueo() {
@@ -1281,10 +1317,22 @@
     }
 
     async function subirPagosASupabase(registros) {
-      if (!supabaseClient || !supabaseUser || !registros || registros.length === 0) return;
+      if (!supabaseClient || !supabaseUser || !registros || registros.length === 0) return true;
       setEstadoSyncNube('🔄 Guardando...', 'text-amber-300');
       try {
-        const filas = registros.map(mapearPagoParaSupabase);
+        // Deduplicar por id para evitar error 21000 de Postgres (ON CONFLICT DO UPDATE twice)
+        const vistos = new Set();
+        const filas = [];
+        registros.forEach((item, idx) => {
+          let idStr = (item && item.id !== undefined && item.id !== null) ? String(item.id) : String(Date.now() + idx + Math.random());
+          while (vistos.has(idStr)) {
+            idStr = `${idStr}_${idx}_${Math.floor(Math.random() * 10000)}`;
+            item.id = idStr;
+          }
+          vistos.add(idStr);
+          filas.push(mapearPagoParaSupabase({ ...item, id: idStr }));
+        });
+
         const chunkSize = 500;
         for (let i = 0; i < filas.length; i += chunkSize) {
           const chunk = filas.slice(i, i + chunkSize);
@@ -1293,15 +1341,18 @@
             .upsert(chunk, { onConflict: 'id' });
           if (error) throw error;
         }
-        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300', '');
+        return true;
       } catch (e) {
+        const detalle = formatSupabaseError(e);
         console.error('Error subiendo pagos a Supabase:', e);
-        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300', detalle);
+        return false;
       }
     }
 
     async function eliminarPagosDeSupabasePorIds(ids) {
-      if (!supabaseClient || !supabaseUser || !ids || ids.length === 0) return;
+      if (!supabaseClient || !supabaseUser || !ids || ids.length === 0) return true;
       setEstadoSyncNube('🔄 Borrando...', 'text-amber-300');
       try {
         const strIds = ids.map(x => String(x));
@@ -1315,15 +1366,18 @@
             .in('id', chunk);
           if (error) throw error;
         }
-        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300', '');
+        return true;
       } catch (e) {
+        const detalle = formatSupabaseError(e);
         console.error('Error eliminando pagos en Supabase:', e);
-        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300', detalle);
+        return false;
       }
     }
 
     async function vaciarHistorialEnSupabase() {
-      if (!supabaseClient || !supabaseUser) return;
+      if (!supabaseClient || !supabaseUser) return true;
       setEstadoSyncNube('🔄 Vaciando...', 'text-amber-300');
       try {
         const { error } = await supabaseClient
@@ -1331,15 +1385,18 @@
           .delete()
           .eq('user_id', supabaseUser.id);
         if (error) throw error;
-        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300', '');
+        return true;
       } catch (e) {
+        const detalle = formatSupabaseError(e);
         console.error('Error vaciando historial en Supabase:', e);
-        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300', detalle);
+        return false;
       }
     }
 
     async function sincronizarEstadoPortalNube() {
-      if (!supabaseClient || !supabaseUser) return;
+      if (!supabaseClient || !supabaseUser) return true;
       setEstadoSyncNube('🔄 Guardando...', 'text-amber-300');
       try {
         const payload = {
@@ -1358,10 +1415,13 @@
           .from('estado_portal')
           .upsert(payload, { onConflict: 'user_id' });
         if (error) throw error;
-        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300', '');
+        return true;
       } catch (e) {
+        const detalle = formatSupabaseError(e);
         console.error('Error guardando estado_portal en Supabase:', e);
-        setEstadoSyncNube('⚠️ Error nube', 'text-red-300');
+        setEstadoSyncNube('⚠️ Error nube', 'text-red-300', detalle);
+        return false;
       }
     }
 
@@ -1374,7 +1434,7 @@
     }
 
     async function cargarTodoDesdeSupabase() {
-      if (!supabaseClient || !supabaseUser) return;
+      if (!supabaseClient || !supabaseUser) return false;
       setEstadoSyncNube('🔄 Sincronizando...', 'text-amber-300');
       try {
         // 1. Traer TODOS los pagos del historial (paginando de a 1000)
@@ -1408,10 +1468,14 @@
         if (nubeVacia && hayDatosLocales) {
           // Primera vez conectando: subir automáticamente los datos que ya tenía el usuario en esta PC
           setEstadoSyncNube('☁️ Migrando...', 'text-blue-300');
-          if (historialPagos.length > 0) await subirPagosASupabase(historialPagos);
-          await sincronizarEstadoPortalNube();
-          setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
-          return;
+          const okPagos = historialPagos.length > 0 ? await subirPagosASupabase(historialPagos) : true;
+          const okEstado = await sincronizarEstadoPortalNube();
+          if (okPagos && okEstado) {
+            guardarSoloLocalStorage();
+            setEstadoSyncNube('🟢 Nube OK', 'text-green-300', '');
+            return true;
+          }
+          return false;
         }
 
         // Aplicar datos de la nube
@@ -1443,10 +1507,13 @@
         actualizarFormatoFechaHeader();
         renderConsolidadoDiario();
         renderHistorial();
-        setEstadoSyncNube('🟢 Nube OK', 'text-green-300');
+        setEstadoSyncNube('🟢 Nube OK', 'text-green-300', '');
+        return true;
       } catch (e) {
+        const detalle = formatSupabaseError(e);
         console.error('Error cargando desde Supabase:', e);
-        setEstadoSyncNube('⚠️ Solo local', 'text-red-300');
+        setEstadoSyncNube('⚠️ Solo local', 'text-red-300', detalle);
+        return false;
       }
     }
 
@@ -1454,7 +1521,10 @@
       if (!supabaseClient || !supabaseUser) {
         return alert('Iniciá sesión primero para sincronizar con Supabase.');
       }
-      await cargarTodoDesdeSupabase();
+      const ok = await cargarTodoDesdeSupabase();
+      if (!ok && ultimoErrorSupabase) {
+        verEstadoSupabase();
+      }
     }
 
     async function subirTodoLocalASupabaseManual() {
@@ -1462,9 +1532,14 @@
         return alert('Iniciá sesión primero para subir tus datos a Supabase.');
       }
       if (!confirm(`¿Subir los ${historialPagos.length} pagos del historial y ${lotesConsolidados.length} lotes del consolidado actual a Supabase?`)) return;
-      if (historialPagos.length > 0) await subirPagosASupabase(historialPagos);
-      await sincronizarEstadoPortalNube();
-      alert('¡Todo sincronizado con Supabase con éxito!');
+      const okPagos = historialPagos.length > 0 ? await subirPagosASupabase(historialPagos) : true;
+      const okEstado = await sincronizarEstadoPortalNube();
+      if (okPagos && okEstado) {
+        guardarSoloLocalStorage();
+        alert('¡Todo sincronizado con Supabase con éxito!');
+      } else {
+        verEstadoSupabase();
+      }
     }
 
     window.onload = function() {
