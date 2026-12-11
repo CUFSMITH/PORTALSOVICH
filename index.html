@@ -595,8 +595,8 @@
         <button id="nav-historial" onclick="cambiarSeccion('historial')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Historial">
           📜 Historial
         </button>
-        <button id="nav-saldos" onclick="cambiarSeccion('saldos')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Monitor de Saldos">
-          💰 Saldos
+        <button id="nav-ajustes" onclick="cambiarSeccion('ajustes')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Ajustes">
+          ⚙️ Ajustes
         </button>
       </nav>
 
@@ -676,6 +676,43 @@
 
   <!-- MAIN VIEW -->
   <main class="flex-1 overflow-y-auto space-y-3 h-[calc(100vh-1rem)] pl-2 pr-1 min-w-0">
+
+    <!-- BARRA FIJA SUPERIOR DE SALDOS (ESTILO COTIZACIÓN EN VIVO) -->
+    <div id="saldosTickerBar" class="sticky top-0 z-30 rounded-lg border border-[#3a424c] shadow-md overflow-hidden" style="background: linear-gradient(180deg, #2d343d 0%, #1c2127 100%);">
+      <div class="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <!-- Izquierda: Etiqueta + Hora -->
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-emerald-300 bg-black/35 px-2 py-0.5 rounded border border-emerald-500/30">
+            <span id="saldosTickerDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block"></span>
+            <span>SALDOS</span>
+          </span>
+          <span id="saldosTickerSync" class="text-[10px] font-mono text-gray-300" title="Última sincronización">--:--</span>
+        </div>
+
+        <!-- Centro: Cotizaciones de las 5 cuentas -->
+        <div id="saldosTickerItems" class="flex-1 flex flex-wrap items-center gap-1.5 min-w-0">
+          <span class="text-[10px] text-gray-300 italic">Tocá <strong>🔄 Actualizar</strong> para consultar tus saldos en vivo...</span>
+        </div>
+
+        <!-- Derecha: Total + Botón Actualizar / Progreso -->
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="hidden xl:flex items-center gap-1 bg-black/35 border border-white/10 px-2 py-0.5 rounded">
+            <span class="text-[9px] uppercase font-bold text-gray-400">Total</span>
+            <span id="saldosTickerTotal" class="text-[11px] font-mono font-black text-sky-300">$0,00</span>
+          </div>
+
+          <div id="saldosTickerProgWrap" class="hidden items-center gap-1.5 bg-blue-950/90 border border-blue-400/50 px-2 py-0.5 rounded">
+            <span id="saldosTickerProgText" class="text-[10px] font-bold text-blue-200 max-w-[150px] truncate">Consultando...</span>
+            <span id="saldosTickerProgPct" class="text-[10px] font-mono font-black text-white">10%</span>
+            <button onclick="cancelarConsultaSaldos()" class="text-[10px] font-bold text-red-300 hover:text-red-100 px-1" title="Cancelar consulta">✖</button>
+          </div>
+
+          <button id="btnActualizarSaldosTicker" onclick="actualizarSaldosAhora()" class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded flex items-center gap-1" title="Actualizar saldos de Interbanking y Galicia">
+            <span>🔄</span> <span>Actualizar</span>
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- SECCIÓN INTERBANKING -->
     <section id="sec-verificador" class="ios-window space-y-3">
@@ -1051,38 +1088,59 @@
     </section>
 
     <!-- ========================================== -->
-    <!-- SECCIÓN 4: MONITOR DE SALDOS BANCARIOS     -->
+    <!-- SECCIÓN 4: AJUSTES Y MONITOR DE SALDOS     -->
     <!-- ========================================== -->
-    <section id="sec-saldos" class="ios-window space-y-3 hidden">
+    <section id="sec-ajustes" class="ios-window space-y-3 hidden">
       <div class="ios-title-bar">
         <div class="flex items-center gap-1.5">
-          <span>💰</span>
-          <span>MONITOR DE SALDOS BANCARIOS (INTERBANKING BNA + GALICIA)</span>
+          <span>⚙️</span>
+          <span>AJUSTES DEL PORTAL Y MONITOR DE SALDOS</span>
         </div>
         <span id="saldosLastSyncBadge" class="text-[10px] font-mono bg-black/25 px-2 py-0.5 rounded text-gray-200">Sin sincronizar</span>
       </div>
 
       <div class="p-3 space-y-3 bg-[#eef2f5]">
-        <!-- Barra de controles -->
-        <div class="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-[#a8b4be] shadow-sm">
-          <div class="flex flex-wrap items-center gap-2">
-            <button id="btnActualizarSaldos" onclick="actualizarSaldosAhora()" class="ios-btn-blue font-bold text-xs px-3.5 py-1.5 rounded flex items-center gap-1.5">
-              <span>🔄</span> <span>Actualizar Ahora</span>
-            </button>
-            <label class="flex items-center gap-1.5 text-[11px] font-bold text-gray-700 cursor-pointer select-none bg-gray-100 px-2.5 py-1 rounded border border-gray-300">
-              <input type="checkbox" id="chkAutoRefreshSaldos" onchange="toggleAutoRefreshSaldos(this.checked)" />
-              <span>⏱️ Auto cada 1h</span>
-            </label>
-            <label class="flex items-center gap-1 text-[11px] font-bold text-gray-700 bg-gray-100 px-2 py-1 rounded border border-gray-300">
-              <span>Umbral ($):</span>
-              <input type="number" id="inputUmbralSaldos" value="250000" step="50000" onchange="actualizarUmbralSaldos(this.value)" class="w-24 bg-white border border-gray-300 rounded px-1.5 py-0.5 font-mono text-[11px] text-right font-bold" />
-            </label>
+        <!-- Panel de configuración -->
+        <fieldset class="border border-[#a8b4be] bg-white p-3 rounded-xl shadow-sm space-y-2.5">
+          <legend class="font-bold text-xs text-blue-900 px-1.5">⚙️ Configuración de Saldos y Alertas</legend>
+
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <label class="flex items-center gap-1.5 text-[11px] font-bold text-gray-700 cursor-pointer select-none bg-gray-100 px-2.5 py-1.5 rounded border border-gray-300">
+                <input type="checkbox" id="chkAutoRefreshSaldos" onchange="toggleAutoRefreshSaldos(this.checked)" />
+                <span>⏱️ Actualizar saldos automáticamente cada 1 hora</span>
+              </label>
+
+              <label class="flex items-center gap-1.5 text-[11px] font-bold text-gray-700 bg-gray-100 px-2.5 py-1 rounded border border-gray-300">
+                <span>Umbral saldo bajo ($):</span>
+                <input type="number" id="inputUmbralSaldos" value="250000" step="50000" onchange="actualizarUmbralSaldos(this.value)" class="w-28 bg-white border border-gray-300 rounded px-1.5 py-0.5 font-mono text-[11px] text-right font-bold" />
+              </label>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="flex items-center gap-1.5 text-[11px] font-bold text-gray-700 cursor-pointer select-none bg-amber-50 px-2.5 py-1.5 rounded border border-amber-300">
+                <input type="checkbox" id="chkAlarmaToken" checked onchange="toggleAlarmaToken(this.checked)" />
+                <span>🔔 Sonar alarma cuando pide Token</span>
+              </label>
+              <button type="button" onclick="sonarAlarmaToken(true)" class="ios-btn text-[11px] font-bold px-2.5 py-1 rounded" title="Probar sonido de alerta">
+                🔊 Probar alarma
+              </button>
+            </div>
           </div>
-          <div class="text-right">
-            <span class="block text-[9px] font-bold text-gray-500 uppercase">Total Consolidado (5 cuentas)</span>
-            <span id="saldosTotalConsolidado" class="font-mono font-black text-base text-blue-900">$0,00</span>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200">
+            <div class="flex items-center gap-2">
+              <button id="btnActualizarSaldos" onclick="actualizarSaldosAhora()" class="ios-btn-blue font-bold text-xs px-3.5 py-1.5 rounded flex items-center gap-1.5">
+                <span>🔄</span> <span>Actualizar Saldos Ahora</span>
+              </button>
+              <span class="text-[10px] text-gray-500">Los saldos aparecen siempre fijos en la barra superior del portal.</span>
+            </div>
+            <div class="text-right">
+              <span class="block text-[9px] font-bold text-gray-500 uppercase">Total Consolidado (5 cuentas)</span>
+              <span id="saldosTotalConsolidado" class="font-mono font-black text-base text-blue-900">$0,00</span>
+            </div>
           </div>
-        </div>
+        </fieldset>
 
         <!-- Barra de progreso en vivo -->
         <div id="saldosProgresoBox" class="hidden bg-white border border-blue-400 rounded-xl p-3 space-y-2 shadow-sm">
@@ -1101,10 +1159,10 @@
         <!-- Alertas / Errores parciales -->
         <div id="saldosAlertasBox" class="hidden bg-amber-50 border border-amber-400 text-amber-900 rounded-xl px-3 py-2 text-[11px] font-semibold"></div>
 
-        <!-- Grilla de tarjetas de cuentas -->
+        <!-- Vista detallada de tarjetas de cuentas -->
         <div id="saldosCardsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          <div class="col-span-full text-center text-gray-500 bg-white border border-dashed border-gray-300 rounded-xl py-10 text-xs">
-            Tocá <strong>🔄 Actualizar Ahora</strong> para consultar en vivo los saldos de tus cuentas BNA (Interbanking) y Galicia 288.
+          <div class="col-span-full text-center text-gray-500 bg-white border border-dashed border-gray-300 rounded-xl py-8 text-xs">
+            Tocá <strong>🔄 Actualizar</strong> en la barra superior para consultar en vivo tus cuentas BNA (Interbanking) y Galicia 288.
           </div>
         </div>
       </div>
@@ -1612,6 +1670,7 @@
       actualizarFormatoFechaHeader();
       renderConsolidadoDiario();
       renderHistorial();
+      inicializarSeccionSaldos();
       inicializarBloqueoPortal();
     };
 
@@ -1692,15 +1751,15 @@
       document.getElementById('sec-galicia').classList.add('hidden');
       document.getElementById('sec-verificador').classList.add('hidden');
       document.getElementById('sec-historial').classList.add('hidden');
-      document.getElementById('sec-saldos').classList.add('hidden');
+      document.getElementById('sec-ajustes').classList.add('hidden');
       
       if (seccion === 'galicia') {
         document.getElementById('sec-galicia').classList.remove('hidden');
       } else if (seccion === 'historial') {
         document.getElementById('sec-historial').classList.remove('hidden');
         renderHistorial();
-      } else if (seccion === 'saldos') {
-        document.getElementById('sec-saldos').classList.remove('hidden');
+      } else if (seccion === 'ajustes' || seccion === 'saldos') {
+        document.getElementById('sec-ajustes').classList.remove('hidden');
         inicializarSeccionSaldos();
       } else {
         document.getElementById('sec-verificador').classList.remove('hidden');
@@ -2880,13 +2939,43 @@
       }, 1000);
     }
 
+    function sonarAlarmaToken(forzar = false) {
+      const activo = localStorage.getItem('portal_alarma_token_v1') !== '0';
+      if (!forzar && !activo) return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const ahora = ctx.currentTime;
+        // 3 pitidos claros tipo alerta bancaria (880Hz → 1100Hz → 1320Hz)
+        const freqs = [920, 1120, 920];
+        freqs.forEach((freq, i) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, ahora + i * 0.28);
+          gain.gain.setValueAtTime(0.001, ahora + i * 0.28);
+          gain.gain.exponentialRampToValueAtTime(0.28, ahora + i * 0.28 + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, ahora + i * 0.28 + 0.22);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ahora + i * 0.28);
+          osc.stop(ahora + i * 0.28 + 0.24);
+        });
+        setTimeout(() => { try { ctx.close(); } catch (_) {} }, 1200);
+      } catch (_) {}
+    }
+
     function mostrarModalToken() {
-      tokenModalAbierto = true;
       const modalToken = document.getElementById('modalTokenInterbanking');
+      // Evita volver a abrir/borrar el input mientras el usuario está escribiendo
+      if (tokenModalAbierto || modalToken.style.display === 'flex') return;
+      tokenModalAbierto = true;
       modalToken.style.display = "flex";
       const inp = document.getElementById('inputTokenInterbanking');
       inp.value = "";
       inp.focus();
+      sonarAlarmaToken(false);
     }
 
     async function enviarTokenAlBot() {
@@ -3627,11 +3716,12 @@
     }
 
     // =========================================================================
-    // MONITOR DE SALDOS BANCARIOS (INTERBANKING BNA + GALICIA 288)
+    // MONITOR DE SALDOS BANCARIOS (BARRA SUPERIOR FIJA + AJUSTES)
     // =========================================================================
     const SALDOS_STORAGE_KEY = 'portal_saldos_cache_v1';
     const SALDOS_UMBRAL_KEY = 'portal_saldos_umbral_v1';
     const SALDOS_AUTO_KEY = 'portal_saldos_autorefresh_v1';
+    const ALARMA_TOKEN_KEY = 'portal_alarma_token_v1';
 
     let saldosState = {
       saldos: [],
@@ -3661,6 +3751,9 @@
         programarAutoRefreshSaldos(true);
       }
 
+      const chkAlarma = document.getElementById('chkAlarmaToken');
+      if (chkAlarma) chkAlarma.checked = localStorage.getItem(ALARMA_TOKEN_KEY) !== '0';
+
       if (!saldosInicializado) {
         saldosInicializado = true;
         try {
@@ -3673,6 +3766,10 @@
       }
 
       cargarSaldosCacheDesdeBot();
+    }
+
+    function toggleAlarmaToken(activo) {
+      localStorage.setItem(ALARMA_TOKEN_KEY, activo ? '1' : '0');
     }
 
     async function cargarSaldosCacheDesdeBot() {
@@ -3693,7 +3790,7 @@
           renderSaldosCards();
         }
       } catch (_) {
-        // Si el bot local está apagado, simplemente mantiene el último caché en localStorage
+        // Si el bot local está apagado, mantiene el último caché en localStorage
       }
     }
 
@@ -3734,65 +3831,123 @@
       const badgeSync = document.getElementById('saldosLastSyncBadge');
       const totalEl = document.getElementById('saldosTotalConsolidado');
       const alertasBox = document.getElementById('saldosAlertasBox');
-      if (!grid) return;
+
+      const tickerItems = document.getElementById('saldosTickerItems');
+      const tickerSync = document.getElementById('saldosTickerSync');
+      const tickerTotal = document.getElementById('saldosTickerTotal');
+      const tickerDot = document.getElementById('saldosTickerDot');
 
       if (saldosState.hora_actualizacion) {
         const fechaTxt = saldosState.fecha_actualizacion ? `${saldosState.fecha_actualizacion} ` : '';
-        badgeSync.textContent = `Última sync: ${fechaTxt}${saldosState.hora_actualizacion} hs`;
+        if (badgeSync) badgeSync.textContent = `Última sync: ${fechaTxt}${saldosState.hora_actualizacion} hs`;
+        if (tickerSync) {
+          tickerSync.textContent = `${saldosState.hora_actualizacion.slice(0, 5)} hs`;
+          tickerSync.title = `Última sincronización: ${fechaTxt}${saldosState.hora_actualizacion}`;
+        }
       }
 
       const warnings = [];
       if (saldosState.error_ib) warnings.push(`⚠️ Interbanking: ${saldosState.error_ib}`);
       if (saldosState.error_galicia) warnings.push(`⚠️ Galicia: ${saldosState.error_galicia}`);
-      if (warnings.length > 0) {
-        alertasBox.textContent = warnings.join('  |  ');
-        alertasBox.classList.remove('hidden');
-      } else {
-        alertasBox.classList.add('hidden');
+      if (alertasBox) {
+        if (warnings.length > 0) {
+          alertasBox.textContent = warnings.join('  |  ');
+          alertasBox.classList.remove('hidden');
+        } else {
+          alertasBox.classList.add('hidden');
+        }
       }
 
       if (!saldosState.saldos || saldosState.saldos.length === 0) {
-        totalEl.textContent = '$0,00';
+        if (totalEl) totalEl.textContent = '$0,00';
+        if (tickerTotal) tickerTotal.textContent = '$0,00';
         return;
       }
 
       const umbral = Number(saldosState.umbral_minimo) || 250000;
       let total = 0;
+      let hayAlertaRoja = false;
+      let hayAlertaNaranja = false;
 
-      grid.innerHTML = saldosState.saldos.map(cta => {
-        const saldoNum = Number(cta.saldo_num) || 0;
-        const sinLectura = !cta.saldo_str || /no detectado|error|sin credenciales/i.test(cta.saldo_str);
-        if (!sinLectura) total += saldoNum;
+      // 1. Renderizar barra fija superior (estilo cotización del dólar)
+      if (tickerItems) {
+        tickerItems.innerHTML = saldosState.saldos.map(cta => {
+          const saldoNum = Number(cta.saldo_num) || 0;
+          const sinLectura = !cta.saldo_str || /no detectado|error|sin credenciales/i.test(cta.saldo_str);
+          if (!sinLectura) total += saldoNum;
 
-        let bgGradient = 'linear-gradient(135deg, #1e8449 0%, #114b2a 100%)';
-        let badge = '✅ NORMAL';
-        if (sinLectura) {
-          bgGradient = 'linear-gradient(135deg, #4b5563 0%, #1f2937 100%)';
-          badge = '⚠️ SIN LECTURA';
-        } else if (saldoNum < 0) {
-          bgGradient = 'linear-gradient(135deg, #c0392b 0%, #78281f 100%)';
-          badge = '🚨 DESCUBIERTO';
-        } else if (saldoNum < umbral) {
-          bgGradient = 'linear-gradient(135deg, #d35400 0%, #b9770e 100%)';
-          badge = '⚠️ SALDO BAJO';
-        }
+          let dotColor = '#22c55e';
+          let borderColor = 'rgba(34, 197, 94, 0.35)';
+          let valueColor = '#ffffff';
+          if (sinLectura) {
+            dotColor = '#9ca3af';
+            borderColor = 'rgba(156, 163, 175, 0.35)';
+            valueColor = '#d1d5db';
+          } else if (saldoNum < 0) {
+            hayAlertaRoja = true;
+            dotColor = '#ef4444';
+            borderColor = 'rgba(239, 68, 68, 0.7)';
+            valueColor = '#fca5a5';
+          } else if (saldoNum < umbral) {
+            hayAlertaNaranja = true;
+            dotColor = '#f59e0b';
+            borderColor = 'rgba(245, 158, 11, 0.65)';
+            valueColor = '#fde68a';
+          }
 
-        return `
-          <div class="rounded-xl p-4 text-white shadow-md flex flex-col justify-between min-h-[145px]" style="background: ${bgGradient};">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] font-black uppercase tracking-wider bg-black/25 px-2 py-0.5 rounded">${escapeHtml(cta.banco || '')}</span>
-              <span class="text-[10px] font-bold bg-black/25 px-2 py-0.5 rounded">${badge}</span>
+          const bancoCorto = (cta.banco || '').toUpperCase() === 'GALICIA' ? 'GAL' : (cta.banco || '').toUpperCase();
+          return `
+            <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/40 border" style="border-color: ${borderColor};" title="${escapeHtml(cta.banco || '')} Cuenta ${escapeHtml(cta.apodo || '')} (N° ${escapeHtml(cta.cuenta || '')})">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: ${dotColor};"></span>
+              <span class="text-[10px] font-bold text-gray-300 uppercase">${escapeHtml(bancoCorto)} ${escapeHtml(cta.apodo || '')}</span>
+              <span class="text-[11px] font-mono font-black" style="color: ${valueColor};">${escapeHtml(cta.saldo_str || 'S/D')}</span>
             </div>
-            <div class="my-1.5">
-              <div class="text-lg font-black leading-tight">Cuenta ${escapeHtml(cta.apodo || '')}</div>
-              <div class="text-[11px] font-mono opacity-80">N° ${escapeHtml(cta.cuenta || '')}</div>
-            </div>
-            <div class="text-2xl font-black font-mono tracking-tight mt-1">${escapeHtml(cta.saldo_str || 'No detectado')}</div>
-          </div>
-        `;
-      }).join('');
+          `;
+        }).join('');
+      }
 
-      totalEl.textContent = formatearPesoSaldos(total);
+      if (tickerDot) {
+        tickerDot.style.background = hayAlertaRoja ? '#ef4444' : (hayAlertaNaranja ? '#f59e0b' : '#22c55e');
+      }
+
+      const totalFmt = formatearPesoSaldos(total);
+      if (totalEl) totalEl.textContent = totalFmt;
+      if (tickerTotal) tickerTotal.textContent = totalFmt;
+
+      // 2. Renderizar tarjetas detalladas en la sección ⚙️ Ajustes
+      if (grid) {
+        grid.innerHTML = saldosState.saldos.map(cta => {
+          const saldoNum = Number(cta.saldo_num) || 0;
+          const sinLectura = !cta.saldo_str || /no detectado|error|sin credenciales/i.test(cta.saldo_str);
+
+          let bgGradient = 'linear-gradient(135deg, #1e8449 0%, #114b2a 100%)';
+          let badge = '✅ NORMAL';
+          if (sinLectura) {
+            bgGradient = 'linear-gradient(135deg, #4b5563 0%, #1f2937 100%)';
+            badge = '⚠️ SIN LECTURA';
+          } else if (saldoNum < 0) {
+            bgGradient = 'linear-gradient(135deg, #c0392b 0%, #78281f 100%)';
+            badge = '🚨 DESCUBIERTO';
+          } else if (saldoNum < umbral) {
+            bgGradient = 'linear-gradient(135deg, #d35400 0%, #b9770e 100%)';
+            badge = '⚠️ SALDO BAJO';
+          }
+
+          return `
+            <div class="rounded-xl p-4 text-white shadow-md flex flex-col justify-between min-h-[145px]" style="background: ${bgGradient};">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-black uppercase tracking-wider bg-black/25 px-2 py-0.5 rounded">${escapeHtml(cta.banco || '')}</span>
+                <span class="text-[10px] font-bold bg-black/25 px-2 py-0.5 rounded">${badge}</span>
+              </div>
+              <div class="my-1.5">
+                <div class="text-lg font-black leading-tight">Cuenta ${escapeHtml(cta.apodo || '')}</div>
+                <div class="text-[11px] font-mono opacity-80">N° ${escapeHtml(cta.cuenta || '')}</div>
+              </div>
+              <div class="text-2xl font-black font-mono tracking-tight mt-1">${escapeHtml(cta.saldo_str || 'No detectado')}</div>
+            </div>
+          `;
+        }).join('');
+      }
     }
 
     async function cancelarConsultaSaldos() {
@@ -3804,34 +3959,54 @@
     async function actualizarSaldosAhora() {
       if (saldosConsultando) return;
       saldosConsultando = true;
+      tokenModalAbierto = false;
 
       const btn = document.getElementById('btnActualizarSaldos');
+      const btnTicker = document.getElementById('btnActualizarSaldosTicker');
       const boxProg = document.getElementById('saldosProgresoBox');
       const txtProg = document.getElementById('saldosProgresoTexto');
       const pctProg = document.getElementById('saldosProgresoPct');
       const barProg = document.getElementById('saldosProgresoBar');
 
+      const tickerProgWrap = document.getElementById('saldosTickerProgWrap');
+      const tickerProgText = document.getElementById('saldosTickerProgText');
+      const tickerProgPct = document.getElementById('saldosTickerProgPct');
+
       if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<span>⏳</span> <span>Consultando...</span>';
       }
-      boxProg.classList.remove('hidden');
-      txtProg.textContent = 'Iniciando consulta paralela (Interbanking + Galicia)...';
-      pctProg.textContent = '10%';
-      barProg.style.width = '10%';
+      if (btnTicker) {
+        btnTicker.disabled = true;
+        btnTicker.classList.add('hidden');
+      }
+      if (tickerProgWrap) {
+        tickerProgWrap.classList.remove('hidden');
+        tickerProgWrap.classList.add('flex');
+      }
+      if (boxProg) boxProg.classList.remove('hidden');
+      if (txtProg) txtProg.textContent = 'Iniciando consulta paralela (Interbanking + Galicia)...';
+      if (tickerProgText) tickerProgText.textContent = 'Conectando...';
+      if (pctProg) pctProg.textContent = '10%';
+      if (tickerProgPct) tickerProgPct.textContent = '10%';
+      if (barProg) barProg.style.width = '10%';
 
       saldosPollingTimer = setInterval(async () => {
         try {
           const stRes = await fetch('http://127.0.0.1:5000/estado-bot');
           if (!stRes.ok) return;
           const st = await stRes.json();
-          if (st.estado_texto) txtProg.textContent = st.estado_texto;
+          if (st.estado_texto) {
+            if (txtProg) txtProg.textContent = st.estado_texto;
+            if (tickerProgText) tickerProgText.textContent = st.estado_texto;
+          }
           if (typeof st.progreso === 'number') {
             const pct = Math.max(5, Math.min(100, st.progreso));
-            pctProg.textContent = `${pct}%`;
-            barProg.style.width = `${pct}%`;
+            if (pctProg) pctProg.textContent = `${pct}%`;
+            if (tickerProgPct) tickerProgPct.textContent = `${pct}%`;
+            if (barProg) barProg.style.width = `${pct}%`;
           }
-          if (st.solicitando_token) {
+          if (st.solicitando_token && !tokenModalAbierto) {
             mostrarModalToken();
           }
         } catch (_) {}
@@ -3870,10 +4045,18 @@
           clearInterval(saldosPollingTimer);
           saldosPollingTimer = null;
         }
-        boxProg.classList.add('hidden');
+        if (boxProg) boxProg.classList.add('hidden');
+        if (tickerProgWrap) {
+          tickerProgWrap.classList.add('hidden');
+          tickerProgWrap.classList.remove('flex');
+        }
+        if (btnTicker) {
+          btnTicker.disabled = false;
+          btnTicker.classList.remove('hidden');
+        }
         if (btn) {
           btn.disabled = false;
-          btn.innerHTML = '<span>🔄</span> <span>Actualizar Ahora</span>';
+          btn.innerHTML = '<span>🔄</span> <span>Actualizar Saldos Ahora</span>';
         }
       }
     }
