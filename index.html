@@ -2877,18 +2877,19 @@
       }, 450);
     }
 
-    async function dispararDescargaComprobante(btnElement, lote, fecha, cuit, beneficiario) {
+    async function dispararDescargaComprobante(btnElement, lote, fecha, cuit, beneficiario, cuenta = '', importe = '', banco = 'interbanking') {
       const textoOriginal = btnElement.innerHTML;
       btnElement.innerHTML = '⏳';
       btnElement.disabled = true;
 
-      iniciarModalProgreso(beneficiario);
+      const labelBanco = banco === 'galicia' ? `${beneficiario} (Galicia)` : beneficiario;
+      iniciarModalProgreso(labelBanco);
 
       try {
         const respuesta = await fetch("http://127.0.0.1:5000/descargar-comprobante", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ lote, fecha, cuit, beneficiario })
+          body: JSON.stringify({ lote, fecha, cuit, beneficiario, cuenta, importe, banco })
         });
 
         if (!respuesta.ok) {
@@ -3206,6 +3207,10 @@
         const fechaEscaped = escapeJsAttr(item.fecha || "");
         const cuitEscaped = escapeJsAttr(item.cuit || "");
         const beneficiarioEscaped = escapeJsAttr(item.beneficiario || "");
+        const cuentaEscaped = escapeJsAttr(item.cuenta || "");
+        const importeEscaped = escapeJsAttr(item.importe || "");
+        const bancoDestino = esGalicia ? 'galicia' : 'interbanking';
+        const tituloComprobante = esGalicia ? 'Descargar comprobante en Banco Galicia' : 'Descargar comprobante en Interbanking';
 
         return `
           <tr class="text-[10px] ${claseDivisoria} ${claseEditado}" ${inlineBg}>
@@ -3220,7 +3225,7 @@
             <td class="text-[9px] text-gray-600" ${inlineBg}>${escapeHtml(item.cbu)}</td>
             <td class="text-center font-bold" ${inlineBg}>${escapeHtml(item.cuenta)}</td>
             <td class="text-center whitespace-nowrap" ${inlineBg}>
-              <button onclick="dispararDescargaComprobante(this, '${loteEscaped}', '${fechaEscaped}', '${cuitEscaped}', '${beneficiarioEscaped}')" class="btn-sq-micro btn-sq-comprobante" title="Descargar comprobante en Interbanking">📑</button>
+              <button onclick="dispararDescargaComprobante(this, '${loteEscaped}', '${fechaEscaped}', '${cuitEscaped}', '${beneficiarioEscaped}', '${cuentaEscaped}', '${importeEscaped}', '${bancoDestino}')" class="btn-sq-micro btn-sq-comprobante" title="${tituloComprobante}">📑</button>
               <button onclick="abrirModalEditarHistorial('${idEscaped}')" class="btn-sq-micro btn-sq-edit" title="Editar datos del pago">✏️</button>
               <button onclick="eliminarRegistroHistorial('${idEscaped}')" class="btn-sq-micro" title="Borrar registro histórico">🗑️</button>
             </td>
