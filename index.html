@@ -729,6 +729,11 @@
             <button onclick="cancelarConsultaSaldos()" class="text-[10px] font-bold text-red-300 hover:text-red-100 px-1" title="Cancelar consulta">✖</button>
           </div>
 
+          <button id="btnAbrirEdgeBancosTicker" onclick="abrirNavegadorBancosCompartido()" class="text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1.5 bg-black/45 hover:bg-black/65 text-gray-200 border border-white/15 transition" title="Abrir ventana de Edge conectada al bot: trabajá tus pagos ahí y el bot reutiliza tu misma sesión sin cerrártela">
+            <span id="dotEdgeBancosTicker" class="w-1.5 h-1.5 rounded-full bg-gray-400 inline-block"></span>
+            <span id="txtEdgeBancosTicker">🌐 Edge Bancos</span>
+          </button>
+
           <button id="btnActualizarSaldosTicker" onclick="actualizarSaldosAhora()" class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded flex items-center gap-1" title="Actualizar saldos de Interbanking y Galicia">
             <span>🔄</span> <span>Actualizar</span>
           </button>
@@ -1196,20 +1201,27 @@
         </fieldset>
 
         <!-- Panel de Auto-Actualización del Bot Local -->
-        <fieldset class="border border-[#a8b4be] bg-white p-3 rounded-xl shadow-sm">
-          <legend class="font-bold text-xs text-blue-900 px-1.5">🤖 Bot Local (Actualización con 1 clic)</legend>
+        <fieldset class="border border-[#a8b4be] bg-white p-3 rounded-xl shadow-sm space-y-2">
+          <legend class="font-bold text-xs text-blue-900 px-1.5">🤖 Bot Local y Sesión Compartida</legend>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="space-y-0.5">
-              <div class="text-xs font-bold text-gray-800">
-                Estado del bot local: <span id="botVersionBadge" class="font-mono text-[11px] bg-gray-100 border border-gray-300 px-2 py-0.5 rounded">Consultando...</span>
+              <div class="text-xs font-bold text-gray-800 flex flex-wrap items-center gap-1.5">
+                <span>Estado del bot local:</span>
+                <span id="botVersionBadge" class="font-mono text-[11px] bg-gray-100 border border-gray-300 px-2 py-0.5 rounded">Consultando...</span>
+                <span id="edgeBancosAjustesBadge" class="font-mono text-[11px] bg-gray-100 text-gray-700 border border-gray-300 px-2 py-0.5 rounded">🌐 Sesión en 2° plano</span>
               </div>
               <div id="botUpdateStatusMsg" class="text-[10px] text-gray-500">
-                El bot se actualiza solo cada vez que prendés la PC, o podés forzarlo ahora con este botón (nunca toca tus claves del .env).
+                Si abrís <strong>🌐 Edge Bancos</strong> para hacer tus pagos diarios, el bot usa esa misma sesión ya iniciada (sin pedir Token de nuevo ni cerrarte sesión).
               </div>
             </div>
-            <button id="btnActualizarBotLocal" onclick="actualizarBotLocalDesdePortal()" class="ios-btn-green font-bold text-xs px-3.5 py-1.5 rounded flex items-center gap-1.5">
-              <span>⬆️</span> <span>Actualizar Bot</span>
-            </button>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button id="btnAbrirEdgeBancosAjustes" onclick="abrirNavegadorBancosCompartido()" class="ios-btn-blue font-bold text-xs px-3 py-1.5 rounded flex items-center gap-1.5" title="Abrir ventana de Edge compartida con el bot">
+                <span>🌐</span> <span>Abrir Edge Bancos</span>
+              </button>
+              <button id="btnActualizarBotLocal" onclick="actualizarBotLocalDesdePortal()" class="ios-btn-green font-bold text-xs px-3.5 py-1.5 rounded flex items-center gap-1.5">
+                <span>⬆️</span> <span>Actualizar Bot</span>
+              </button>
+            </div>
           </div>
         </fieldset>
 
@@ -4306,6 +4318,80 @@
     }
 
     let autoChequeoBotRealizado = false;
+    let monitorEstadoEdgeBancosTimer = null;
+
+    function actualizarIndicadorEdgeBancos(activo) {
+      const btnTicker = document.getElementById('btnAbrirEdgeBancosTicker');
+      const dotTicker = document.getElementById('dotEdgeBancosTicker');
+      const txtTicker = document.getElementById('txtEdgeBancosTicker');
+      const badgeAjustes = document.getElementById('edgeBancosAjustesBadge');
+
+      if (activo) {
+        if (btnTicker) {
+          btnTicker.className = 'text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1.5 bg-emerald-950/80 hover:bg-emerald-900/90 text-emerald-200 border border-emerald-400/50 transition';
+          btnTicker.title = 'Edge Bancos conectado: el bot reutiliza la sesión abierta en tu ventana de Edge Bancos sin cerrártela';
+        }
+        if (dotTicker) dotTicker.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block';
+        if (txtTicker) txtTicker.textContent = '🌐 Edge Bancos ON';
+        if (badgeAjustes) {
+          badgeAjustes.textContent = '🟢 Edge Bancos conectado';
+          badgeAjustes.className = 'font-mono text-[11px] bg-emerald-100 text-emerald-900 border border-emerald-400 px-2 py-0.5 rounded font-bold';
+        }
+      } else {
+        if (btnTicker) {
+          btnTicker.className = 'text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1.5 bg-black/45 hover:bg-black/65 text-gray-200 border border-white/15 transition';
+          btnTicker.title = 'Abrir ventana de Edge conectada al bot: trabajá tus pagos ahí y el bot reutiliza tu misma sesión sin cerrártela';
+        }
+        if (dotTicker) dotTicker.className = 'w-1.5 h-1.5 rounded-full bg-gray-400 inline-block';
+        if (txtTicker) txtTicker.textContent = '🌐 Edge Bancos';
+        if (badgeAjustes) {
+          badgeAjustes.textContent = '🌐 Sesión viva en 2° plano';
+          badgeAjustes.className = 'font-mono text-[11px] bg-gray-100 text-gray-700 border border-gray-300 px-2 py-0.5 rounded';
+        }
+      }
+    }
+
+    async function abrirNavegadorBancosCompartido() {
+      const btnTicker = document.getElementById('btnAbrirEdgeBancosTicker');
+      const btnAjustes = document.getElementById('btnAbrirEdgeBancosAjustes');
+      const txtTicker = document.getElementById('txtEdgeBancosTicker');
+      const msgEl = document.getElementById('botUpdateStatusMsg');
+
+      if (btnTicker) btnTicker.disabled = true;
+      if (btnAjustes) btnAjustes.disabled = true;
+      if (txtTicker) txtTicker.textContent = '⏳ Abriendo...';
+
+      try {
+        const res = await fetch('http://127.0.0.1:5000/abrir-navegador-bancos', { method: 'POST' });
+        const raw = await res.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch (_) { data = { detail: raw }; }
+
+        if (res.status === 404) {
+          throw new Error('Tu bot local todavía no tiene la función de Sesión Compartida.\n\nAndá a ⚙️ Ajustes -> ⬆️ Actualizar Bot (a v2026.12.14-7) y volvé a tocar este botón.');
+        }
+        if (!res.ok) {
+          throw new Error(data.detail || `Error HTTP ${res.status}`);
+        }
+
+        actualizarIndicadorEdgeBancos(true);
+        if (msgEl && data.message) msgEl.textContent = `✅ ${data.message}`;
+        if (data.ya_abierto) {
+          alert('🟢 Edge Bancos ya está abierto y conectado con el bot.\n\nUsá esa ventana para tus pagos diarios: el bot toma esa misma sesión sin pedirte login ni cerrártela.');
+        }
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        if (/failed to fetch|networkerror/i.test(msg)) {
+          alert('❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\n\nEjecutá iniciar_en_segundo_plano.bat primero.');
+        } else {
+          alert(`❌ ${msg}`);
+        }
+        await verificarVersionBotLocal();
+      } finally {
+        if (btnTicker) btnTicker.disabled = false;
+        if (btnAjustes) btnAjustes.disabled = false;
+      }
+    }
 
     async function verificarVersionBotLocal() {
       const badge = document.getElementById('botVersionBadge');
@@ -4318,6 +4404,7 @@
           badge.textContent = `🟢 Conectado (${ver})`;
           badge.className = 'font-mono text-[11px] bg-green-100 text-green-900 border border-green-400 px-2 py-0.5 rounded font-bold';
         }
+        actualizarIndicadorEdgeBancos(Boolean(data.navegador_compartido));
         // Auto-chequeo silencioso una vez al abrir el portal (sin que el usuario tenga que tocar nada)
         if (!autoChequeoBotRealizado && data.version && !data.proceso_activo) {
           autoChequeoBotRealizado = true;
@@ -4330,7 +4417,13 @@
             })
             .catch(() => {});
         }
+        if (!monitorEstadoEdgeBancosTimer) {
+          monitorEstadoEdgeBancosTimer = setInterval(() => {
+            if (!document.hidden) verificarVersionBotLocal();
+          }, 25000);
+        }
       } catch (_) {
+        actualizarIndicadorEdgeBancos(false);
         if (badge) {
           badge.textContent = '🔴 Bot apagado / sin conexión';
           badge.className = 'font-mono text-[11px] bg-red-100 text-red-900 border border-red-400 px-2 py-0.5 rounded font-bold';

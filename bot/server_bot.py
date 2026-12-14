@@ -10,6 +10,7 @@ import traceback
 import subprocess
 import zipfile
 import ctypes
+import shutil
 import threading
 import urllib.request
 from datetime import datetime, timedelta
@@ -22,7 +23,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.14-6"
+BOT_VERSION = "2026.12.14-7"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -33,10 +34,14 @@ URL_BOT_ACTUALIZACION = (
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(BASE_DIR, "bot_log.txt")
 PERFIL_EDGE = os.path.join(BASE_DIR, "perfil_edge_interbanking")
+PERFIL_EDGE_COMPARTIDO = os.path.join(BASE_DIR, "perfil_edge_bancos_compartido")
+PUERTO_CDP_COMPARTIDO = int(os.getenv("BOT_CDP_PORT", "9222") or "9222")
+URL_CDP_COMPARTIDO = f"http://127.0.0.1:{PUERTO_CDP_COMPARTIDO}"
 CARPETA_COMPROBANTES = os.path.join(BASE_DIR, "comprobantes")
 SCREENSHOT_ERROR = os.path.join(BASE_DIR, "ultimo_error.png")
 SALDOS_CACHE_FILE = os.path.join(BASE_DIR, "saldos_cache.json")
 os.makedirs(CARPETA_COMPROBANTES, exist_ok=True)
+os.makedirs(PERFIL_EDGE_COMPARTIDO, exist_ok=True)
 
 
 class SafeLogStream:
@@ -815,6 +820,178 @@ async def aplicar_fechas_en_formulario(target, fecha_desde: str, fecha_hasta: st
     )
 
 
+def _cdp_disponible_sync(timeout_seg: float = 0.25) -> bool:
+    """Devuelve True si la ventana compartida 'Edge Bancos' (puerto CDP 9222) está abierta y escuchando."""
+    try:
+        req = urllib.request.Request(f"{URL_CDP_COMPARTIDO}/json/version", headers={"Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=timeout_seg) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _encontrar_ejecutable_edge() -> str:
+    """Localiza msedge.exe (o chrome.exe como respaldo) en Windows/Linux."""
+    candidatos = [
+        shutil.which("msedge"),
+        shutil.which("msedge.exe"),
+        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), r"Microsoft\Edge\Application\msedge.exe"),
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), r"Microsoft\Edge\Application\msedge.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Microsoft\Edge\Application\msedge.exe"),
+        shutil.which("chrome"),
+        shutil.which("chrome.exe"),
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), r"Google\Chrome\Application\chrome.exe"),
+        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), r"Google\Chrome\Application\chrome.exe"),
+    ]
+    for ruta in candidatos:
+        if ruta and os.path.isfile(ruta):
+            return ruta
+    return ""
+
+
+class GestorSesionesBancarias:
+    """
+    Mantiene las sesiones bancarias vivas entre llamadas para máxima velocidad y cero cortes de sesión:
+      1) Si el usuario abrió 'Edge Bancos' (CDP puerto 9222), se conecta a ESA MISMA ventana,
+         abre una pestaña limpia temporal para la tarea y la cierra al terminar sin tocar las pestañas del usuario.
+      2) Si 'Edge Bancos' no está abierto, mantiene un navegador persistente en segundo plano vivo en memoria
+         (con una pestaña ancla about:blank) y abre/cierra una pestaña limpia por cada operación.
+    """
+
+    def __init__(self):
+        self._lock = asyncio.Lock()
+        self._playwright = None
+        self._cdp_browser = None
+        self._ctx_fondo = {"interbanking": None, "galicia": None}
+
+    async def _asegurar_playwright(self):
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        return self._playwright
+
+    async def _crear_contexto_fondo(self, banco: str, viewport: dict):
+        p = await self._asegurar_playwright()
+        perfil = PERFIL_EDGE if banco == "interbanking" else PERFIL_EDGE_GALICIA
+        os.makedirs(perfil, exist_ok=True)
+        try:
+            ctx = await p.chromium.launch_persistent_context(
+                user_data_dir=perfil,
+                channel="msedge",
+                headless=BOT_HEADLESS,
+                user_agent=USER_AGENT_EDGE,
+                viewport=viewport,
+                accept_downloads=True,
+                downloads_path=CARPETA_COMPROBANTES,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+        except Exception as err_edge:
+            logger.warning("No se pudo abrir Edge para contexto %s (%s), probando Chrome...", banco, err_edge)
+            ctx = await p.chromium.launch_persistent_context(
+                user_data_dir=perfil,
+                channel="chrome",
+                headless=BOT_HEADLESS,
+                user_agent=USER_AGENT_EDGE,
+                viewport=viewport,
+                accept_downloads=True,
+                downloads_path=CARPETA_COMPROBANTES,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+        # Asegurar al menos 1 pestaña ancla about:blank para que el contexto no se cierre al cerrar la pestaña de trabajo
+        if len(ctx.pages) == 0:
+            await ctx.new_page()
+        return ctx
+
+    async def abrir_pestana_trabajo(self, banco: str, viewport: Optional[dict] = None) -> tuple:
+        vp = viewport or {"width": 1366, "height": 820}
+        async with self._lock:
+            p = await self._asegurar_playwright()
+
+            # 1. Prioridad: Ventana compartida "Edge Bancos" si está abierta
+            if await asyncio.to_thread(_cdp_disponible_sync, 0.3):
+                try:
+                    if self._cdp_browser is None or not self._cdp_browser.is_connected():
+                        self._cdp_browser = await p.chromium.connect_over_cdp(URL_CDP_COMPARTIDO)
+                    ctx = self._cdp_browser.contexts[0] if self._cdp_browser.contexts else await self._cdp_browser.new_context()
+                    if len(ctx.pages) == 0:
+                        await ctx.new_page()
+                    work_page = await ctx.new_page()
+                    try:
+                        await work_page.set_viewport_size(vp)
+                    except Exception:
+                        pass
+                    logger.info("Usando pestaña limpia en Edge Bancos compartido (%s)", banco)
+                    return ctx, work_page, "compartido"
+                except Exception as cdp_err:
+                    logger.warning("Reintentando conexión CDP (%s)...", cdp_err)
+                    self._cdp_browser = None
+                    try:
+                        self._cdp_browser = await p.chromium.connect_over_cdp(URL_CDP_COMPARTIDO)
+                        ctx = self._cdp_browser.contexts[0]
+                        if len(ctx.pages) == 0:
+                            await ctx.new_page()
+                        work_page = await ctx.new_page()
+                        try:
+                            await work_page.set_viewport_size(vp)
+                        except Exception:
+                            pass
+                        logger.info("Reconectado a Edge Bancos compartido (%s)", banco)
+                        return ctx, work_page, "compartido"
+                    except Exception as cdp_err2:
+                        logger.warning("Fallo conexión CDP (%s); usando sesión de fondo para %s.", cdp_err2, banco)
+                        self._cdp_browser = None
+
+            # 2. Respaldo: Navegador persistente en segundo plano mantenido vivo en memoria
+            clave = "galicia" if banco == "galicia" else "interbanking"
+            ctx = self._ctx_fondo.get(clave)
+            if ctx is not None:
+                try:
+                    if len(ctx.pages) == 0:
+                        await ctx.new_page()
+                    work_page = await ctx.new_page()
+                    try:
+                        await work_page.set_viewport_size(vp)
+                    except Exception:
+                        pass
+                    logger.info("Reutilizando sesión activa en segundo plano (%s)", clave)
+                    return ctx, work_page, "fondo"
+                except Exception as stale_err:
+                    logger.info("Contexto en segundo plano %s había cerrado (%s). Relanzando...", clave, stale_err)
+                    self._ctx_fondo[clave] = None
+
+            ctx = await self._crear_contexto_fondo(clave, vp)
+            self._ctx_fondo[clave] = ctx
+            work_page = await ctx.new_page()
+            try:
+                await work_page.set_viewport_size(vp)
+            except Exception:
+                pass
+            logger.info("Sesión en segundo plano iniciada y lista para reutilizar (%s)", clave)
+            return ctx, work_page, "fondo"
+
+    async def cerrar_pestana_trabajo(self, work_page) -> None:
+        if work_page is None:
+            return
+        try:
+            if not work_page.is_closed():
+                await work_page.close()
+        except Exception:
+            pass
+
+    async def cerrar_solo_contextos_fondo(self) -> None:
+        async with self._lock:
+            for clave in ("interbanking", "galicia"):
+                ctx = self._ctx_fondo.get(clave)
+                self._ctx_fondo[clave] = None
+                if ctx is not None:
+                    try:
+                        await ctx.close()
+                    except Exception:
+                        pass
+
+
+gestor_sesiones = GestorSesionesBancarias()
+
+
 @app.get("/estado-bot")
 def obtener_estado_bot():
     return {
@@ -824,6 +1001,63 @@ def obtener_estado_bot():
         "proceso_activo": estado_global["proceso_activo"],
         "estado_texto": estado_global["estado_texto"],
         "progreso": estado_global["progreso"],
+        "navegador_compartido": _cdp_disponible_sync(0.18),
+        "sesiones_fondo": [k for k, v in gestor_sesiones._ctx_fondo.items() if v is not None],
+    }
+
+
+@app.post("/abrir-navegador-bancos")
+async def abrir_navegador_bancos_api():
+    if await asyncio.to_thread(_cdp_disponible_sync, 0.35):
+        return {
+            "ok": True,
+            "ya_abierto": True,
+            "message": "Edge Bancos ya está abierto y conectado con el bot. Todo lo que hagas ahí comparte sesión.",
+        }
+
+    exe_edge = _encontrar_ejecutable_edge()
+    if not exe_edge:
+        raise HTTPException(
+            status_code=500,
+            detail="No se encontró Microsoft Edge ni Chrome instalado en las rutas estándar de Windows.",
+        )
+
+    # Si no hay ninguna tarea corriendo, cerrar sesiones ocultas previas para que haya 1 sola sesión de Interbanking
+    if not proceso_lock.locked():
+        await gestor_sesiones.cerrar_solo_contextos_fondo()
+
+    os.makedirs(PERFIL_EDGE_COMPARTIDO, exist_ok=True)
+    cmd = [
+        exe_edge,
+        f"--user-data-dir={PERFIL_EDGE_COMPARTIDO}",
+        f"--remote-debugging-port={PUERTO_CDP_COMPARTIDO}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
+        URL_LOGIN,
+        URL_GALICIA_BASE,
+    ]
+    kwargs = {"cwd": BASE_DIR, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000008  # DETACHED_PROCESS (ventana visible normal, independiente del bot)
+
+    subprocess.Popen(cmd, **kwargs)
+
+    listo = False
+    for _ in range(20):
+        await asyncio.sleep(0.3)
+        if await asyncio.to_thread(_cdp_disponible_sync, 0.3):
+            listo = True
+            break
+
+    return {
+        "ok": True,
+        "ya_abierto": False,
+        "conectado_cdp": listo,
+        "message": (
+            "¡Ventana de Edge Bancos abierta! Trabajá tus pagos de Interbanking y Galicia en esa ventana: "
+            "el bot va a reutilizar tu misma sesión sin cerrártela nunca."
+        ),
     }
 
 
@@ -891,36 +1125,14 @@ async def descargar_comprobante_galicia(
     )
 
     context = None
+    page = None
     try:
-        actualizar_estado("Iniciando navegador para Banco Galicia...", 15)
-        async with async_playwright() as p:
+        actualizar_estado("Conectando con sesión de Banco Galicia...", 15)
+        if True:
+            context, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+                "galicia", {"width": 1440, "height": 1100}
+            )
             try:
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=PERFIL_EDGE_GALICIA,
-                    channel="msedge",
-                    headless=BOT_HEADLESS,
-                    user_agent=USER_AGENT_EDGE,
-                    viewport={"width": 1440, "height": 1100},
-                    accept_downloads=True,
-                    downloads_path=CARPETA_COMPROBANTES,
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
-            except Exception as launch_err:
-                logger.warning("No se pudo abrir Edge para Galicia (%s), probando Chrome...", launch_err)
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=PERFIL_EDGE_GALICIA,
-                    channel="chrome",
-                    headless=BOT_HEADLESS,
-                    user_agent=USER_AGENT_EDGE,
-                    viewport={"width": 1440, "height": 1100},
-                    accept_downloads=True,
-                    downloads_path=CARPETA_COMPROBANTES,
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
-
-            try:
-                page = context.pages[0] if context.pages else await context.new_page()
-
                 await verificar_cancelado()
                 actualizar_estado("Conectando con Banco Galicia Empresas...", 25)
                 # Entrar siempre por la portada de Galicia (evita pantalla gris en blanco del micro-frontend)
@@ -1210,11 +1422,7 @@ async def descargar_comprobante_galicia(
                     "ruta_completa": ruta_final_extraida,
                 }
             finally:
-                if context is not None:
-                    try:
-                        await context.close()
-                    except Exception:
-                        pass
+                await gestor_sesiones.cerrar_pestana_trabajo(page)
     except asyncio.CancelledError:
         logger.info("Descarga de Galicia cancelada por el usuario.")
         raise HTTPException(status_code=499, detail="Descarga cancelada por el usuario.")
@@ -1299,28 +1507,13 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
         context = None
         page = None
         try:
-            actualizar_estado("Iniciando navegador Edge en segundo plano...", 15)
-            async with async_playwright() as p:
-                try:
-                    context = await p.chromium.launch_persistent_context(
-                        user_data_dir=PERFIL_EDGE,
-                        channel="msedge",
-                        headless=BOT_HEADLESS,
-                        user_agent=USER_AGENT_EDGE,
-                        viewport={"width": 1366, "height": 768},
-                        accept_downloads=True,
-                        downloads_path=CARPETA_COMPROBANTES,
-                        args=["--disable-blink-features=AutomationControlled"],
-                    )
-                except Exception as launch_err:
-                    logger.error("Error lanzando Edge: %s", launch_err)
-                    raise Exception(
-                        f"No se pudo abrir Microsoft Edge (¿quedó abierto otro proceso del bot usando perfil_edge_interbanking?): {launch_err}"
-                    )
+            actualizar_estado("Conectando con sesión de Interbanking...", 15)
+            if True:
+                context, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+                    "interbanking", {"width": 1366, "height": 768}
+                )
 
                 try:
-                    page = context.pages[0] if context.pages else await context.new_page()
-
                     dialog_message = ""
 
                     async def handle_dialog(dialog):
@@ -1336,9 +1529,22 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                     target = page
                     for intento in range(1, 4):
                         await verificar_cancelado()
+
+                        # En el intento 1, probar salto directo a SIB1 aprovechando la sesión activa
+                        if intento == 1:
+                            actualizar_estado("Verificando sesión activa en Interbanking (SIB1)...", 24)
+                            await page.goto(URL_DESTINO_SIB1, timeout=60000)
+                            await page.wait_for_load_state("domcontentloaded")
+                            await asyncio.sleep(1.6)
+                            target = await obtener_contexto_formulario(page)
+                            if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                                conectado = True
+                                logger.info("Sesión SIB1 activa reutilizada al instante (sin reloguear).")
+                                break
+
                         actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 20 + intento * 8)
 
-                        if "interbanking.com.ar" not in page.url:
+                        if "interbanking.com.ar" not in page.url or "cas/logout" in page.url.lower():
                             await page.goto(URL_LOGIN, timeout=60000)
                             await asyncio.sleep(1.5)
 
@@ -1348,7 +1554,7 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                         actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 60)
                         await page.goto(URL_DESTINO_SIB1, timeout=60000)
                         await page.wait_for_load_state("domcontentloaded")
-                        await asyncio.sleep(2.5)
+                        await asyncio.sleep(2.2)
 
                         if await page.locator("a.buttonOK").first.is_visible():
                             token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
@@ -1460,11 +1666,7 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                         "ruta_completa": ruta_final_extraida,
                     }
                 finally:
-                    if context is not None:
-                        try:
-                            await context.close()
-                        except Exception:
-                            pass
+                    await gestor_sesiones.cerrar_pestana_trabajo(page)
 
         except asyncio.CancelledError:
             logger.info("Descarga cancelada por el usuario.")
@@ -1543,20 +1745,13 @@ async def _descargar_lote_interbanking(
         return
 
     context = None
-    async with async_playwright() as p:
-        actualizar_estado(f"Abriendo Interbanking para {len(pagos_ib)} comprobante(s)...", 12)
-        context = await p.chromium.launch_persistent_context(
-            user_data_dir=PERFIL_EDGE,
-            channel="msedge",
-            headless=BOT_HEADLESS,
-            user_agent=USER_AGENT_EDGE,
-            viewport={"width": 1366, "height": 768},
-            accept_downloads=True,
-            downloads_path=CARPETA_COMPROBANTES,
-            args=["--disable-blink-features=AutomationControlled"],
+    page = None
+    if True:
+        actualizar_estado(f"Conectando con sesión de Interbanking para {len(pagos_ib)} comprobante(s)...", 12)
+        context, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+            "interbanking", {"width": 1366, "height": 768}
         )
         try:
-            page = context.pages[0] if context.pages else await context.new_page()
             dialog_message = ""
 
             async def handle_dialog(dialog):
@@ -1572,8 +1767,20 @@ async def _descargar_lote_interbanking(
             target = page
             for intento in range(1, 4):
                 await verificar_cancelado()
+
+                if intento == 1:
+                    actualizar_estado("Verificando sesión activa en Interbanking (SIB1)...", 18)
+                    await page.goto(URL_DESTINO_SIB1, timeout=60000)
+                    await page.wait_for_load_state("domcontentloaded")
+                    await asyncio.sleep(1.6)
+                    target = await obtener_contexto_formulario(page)
+                    if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                        conectado = True
+                        logger.info("Sesión SIB1 activa reutilizada en lote Interbanking.")
+                        break
+
                 actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 18 + intento * 4)
-                if "interbanking.com.ar" not in page.url:
+                if "interbanking.com.ar" not in page.url or "cas/logout" in page.url.lower():
                     await page.goto(URL_LOGIN, timeout=60000)
                     await asyncio.sleep(1.5)
                 token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
@@ -1693,11 +1900,7 @@ async def _descargar_lote_interbanking(
                         "error": str(item_err),
                     })
         finally:
-            if context is not None:
-                try:
-                    await context.close()
-                except Exception:
-                    pass
+            await gestor_sesiones.cerrar_pestana_trabajo(page)
 
 
 async def _descargar_lote_galicia(
@@ -1717,33 +1920,14 @@ async def _descargar_lote_galicia(
         return
 
     context = None
-    async with async_playwright() as p:
-        actualizar_estado(f"Abriendo Banco Galicia para {len(pagos_gal)} comprobante(s)...", 40)
-        try:
-            context = await p.chromium.launch_persistent_context(
-                user_data_dir=PERFIL_EDGE_GALICIA,
-                channel="msedge",
-                headless=BOT_HEADLESS,
-                user_agent=USER_AGENT_EDGE,
-                viewport={"width": 1440, "height": 1100},
-                accept_downloads=True,
-                downloads_path=CARPETA_COMPROBANTES,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
-        except Exception:
-            context = await p.chromium.launch_persistent_context(
-                user_data_dir=PERFIL_EDGE_GALICIA,
-                channel="chrome",
-                headless=BOT_HEADLESS,
-                user_agent=USER_AGENT_EDGE,
-                viewport={"width": 1440, "height": 1100},
-                accept_downloads=True,
-                downloads_path=CARPETA_COMPROBANTES,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
+    page = None
+    if True:
+        actualizar_estado(f"Conectando con sesión de Banco Galicia para {len(pagos_gal)} comprobante(s)...", 40)
+        context, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+            "galicia", {"width": 1440, "height": 1100}
+        )
 
         try:
-            page = context.pages[0] if context.pages else await context.new_page()
             await verificar_cancelado()
             await page.goto(URL_GALICIA_BASE, timeout=60000)
             await page.wait_for_load_state("domcontentloaded")
@@ -1991,11 +2175,7 @@ async def _descargar_lote_galicia(
                         "error": str(item_err),
                     })
         finally:
-            if context is not None:
-                try:
-                    await context.close()
-                except Exception:
-                    pass
+            await gestor_sesiones.cerrar_pestana_trabajo(page)
 
 
 @app.post("/descargar-comprobantes-lote")
@@ -2185,28 +2365,7 @@ def enviar_telegram_saldos(datos_totales: list, hora_act: str):
         logger.warning("Error enviando resumen a Telegram: %s", e)
 
 
-async def _lanzar_contexto_persistente(p, user_data_dir: str, viewport: dict):
-    try:
-        return await p.chromium.launch_persistent_context(
-            user_data_dir=user_data_dir,
-            channel="msedge",
-            headless=BOT_HEADLESS,
-            user_agent=USER_AGENT_EDGE,
-            viewport=viewport,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-    except Exception:
-        return await p.chromium.launch_persistent_context(
-            user_data_dir=user_data_dir,
-            channel="chrome",
-            headless=BOT_HEADLESS,
-            user_agent=USER_AGENT_EDGE,
-            viewport=viewport,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-
-
-async def consultar_saldos_interbanking(p):
+async def consultar_saldos_interbanking():
     if not IB_USUARIO or not IB_PASSWORD:
         return [
             {
@@ -2219,31 +2378,66 @@ async def consultar_saldos_interbanking(p):
             for nro, meta in CUENTAS_BNA.items()
         ], "Faltan credenciales de Interbanking en .env"
 
-    context = await _lanzar_contexto_persistente(p, PERFIL_EDGE, {"width": 1366, "height": 850})
-    page = context.pages[0] if context.pages else await context.new_page()
+    page = None
     resultados = []
     error_ib = None
 
     try:
-        actualizar_estado("Interbanking: Conectando para leer saldos BNA...", 20)
-        await page.goto(URL_LOGIN, timeout=60000)
-        await asyncio.sleep(2.0)
+        _, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+            "interbanking", {"width": 1366, "height": 850}
+        )
+        actualizar_estado("Interbanking: Verificando sesión y consultando saldos BNA...", 22)
 
-        # Reutiliza el mismo flujo de login + Token del portal
-        await manejar_pantalla_seguridad_o_login(page, token_ya_enviado=False)
-        await verificar_cancelado()
-
-        actualizar_estado("Interbanking: Consultando saldos BNA...", 55)
+        # Intento rápido: saltar directo a /consultas/saldos si la sesión ya está iniciada
         await page.goto("https://web.interbanking.com.ar/consultas/saldos", timeout=45000)
-        await page.get_by_text("B.N.A.", exact=False).first.wait_for(state="visible", timeout=25000)
-        await asyncio.sleep(1.5)
+        bna_directo = False
+        requiere_login = False
+        inicio_rapido = time.time()
+        while time.time() - inicio_rapido < 10.0:
+            await verificar_cancelado()
+            if await page.get_by_text("B.N.A.", exact=False).first.is_visible():
+                bna_directo = True
+                logger.info("Saldos Interbanking: sesión activa reutilizada directo en /consultas/saldos.")
+                break
+            url_low = (page.url or "").lower()
+            if (
+                "auth.interbanking.com.ar" in url_low
+                or "cas/login" in url_low
+                or "cas/logout" in url_low
+                or "www.interbanking.com.ar" in url_low
+                or await page.locator("a.buttonOK").first.is_visible()
+                or await esta_en_pantalla_login_credenciales(page)
+                or (await buscar_campo_token(page) is not None)
+            ):
+                requiere_login = True
+                break
+            await asyncio.sleep(0.4)
 
-        # Desplegar B.N.A.
+        if not bna_directo:
+            if requiere_login and ("cas/logout" in (page.url or "").lower() or "www.interbanking.com.ar" in (page.url or "").lower()):
+                await page.goto(URL_LOGIN, timeout=60000)
+                await asyncio.sleep(1.5)
+            elif not requiere_login:
+                await page.goto(URL_LOGIN, timeout=60000)
+                await asyncio.sleep(1.8)
+
+            await manejar_pantalla_seguridad_o_login(page, token_ya_enviado=False)
+            await verificar_cancelado()
+
+            actualizar_estado("Interbanking: Consultando saldos BNA...", 55)
+            await page.goto("https://web.interbanking.com.ar/consultas/saldos", timeout=45000)
+            await page.get_by_text("B.N.A.", exact=False).first.wait_for(state="visible", timeout=25000)
+
+        await asyncio.sleep(1.2)
+
+        # Desplegar B.N.A. solo si todavía no están visibles los números de cuenta
         bna_el = page.get_by_text("B.N.A.", exact=False).first
-        await bna_el.scroll_into_view_if_needed()
-        await asyncio.sleep(0.4)
-        await bna_el.click(force=True)
-        await asyncio.sleep(1.5)
+        texto_check = await page.locator("body").inner_text()
+        if "00160740005133" not in texto_check and "00160740022944" not in texto_check:
+            await bna_el.scroll_into_view_if_needed()
+            await asyncio.sleep(0.3)
+            await bna_el.click(force=True)
+            await asyncio.sleep(1.4)
 
         texto_check = await page.locator("body").inner_text()
         if "00160740005133" not in texto_check and "00160740022944" not in texto_check:
@@ -2304,15 +2498,12 @@ async def consultar_saldos_interbanking(p):
                     "saldo_num": 0.0,
                 })
     finally:
-        try:
-            await context.close()
-        except Exception:
-            pass
+        await gestor_sesiones.cerrar_pestana_trabajo(page)
 
     return resultados, error_ib
 
 
-async def consultar_saldos_galicia(p):
+async def consultar_saldos_galicia():
     resultado = {
         "banco": "Galicia",
         "apodo": "288",
@@ -2324,11 +2515,13 @@ async def consultar_saldos_galicia(p):
         resultado["saldo_str"] = "Sin credenciales"
         return resultado, "Faltan credenciales de Galicia en .env (GALICIA_USUARIO / GALICIA_PASSWORD)"
 
-    context = await _lanzar_contexto_persistente(p, PERFIL_EDGE_GALICIA, {"width": 1366, "height": 900})
-    page = context.pages[0] if context.pages else await context.new_page()
+    page = None
     error_gal = None
 
     try:
+        _, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+            "galicia", {"width": 1366, "height": 900}
+        )
         await page.goto(URL_GALICIA_BASE, timeout=60000)
         await page.wait_for_load_state("domcontentloaded")
 
@@ -2402,10 +2595,7 @@ async def consultar_saldos_galicia(p):
         logger.error("Error leyendo saldo Galicia: %s", e)
         resultado["saldo_str"] = "Error lectura"
     finally:
-        try:
-            await context.close()
-        except Exception:
-            pass
+        await gestor_sesiones.cerrar_pestana_trabajo(page)
 
     return resultado, error_gal
 
@@ -2436,11 +2626,10 @@ async def consultar_saldos_api():
         actualizar_estado("Iniciando consulta de saldos (Interbanking + Galicia)...", 10)
 
         try:
-            async with async_playwright() as p:
-                (res_bna, error_ib), (res_galicia, error_gal) = await asyncio.gather(
-                    consultar_saldos_interbanking(p),
-                    consultar_saldos_galicia(p),
-                )
+            (res_bna, error_ib), (res_galicia, error_gal) = await asyncio.gather(
+                consultar_saldos_interbanking(),
+                consultar_saldos_galicia(),
+            )
 
             datos_totales = res_bna + [res_galicia]
             ahora = datetime.now()
@@ -2570,38 +2759,24 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
 
 async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
     context = None
+    page = None
+    sib_page = None
     try:
-        actualizar_estado("Iniciando Microsoft Edge en segundo plano...", 12)
-        async with async_playwright() as p:
-            try:
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=PERFIL_EDGE,
-                    channel="msedge",
-                    headless=BOT_HEADLESS,
-                    user_agent=USER_AGENT_EDGE,
-                    viewport={"width": 1366, "height": 820},
-                    accept_downloads=True,
-                    downloads_path=CARPETA_COMPROBANTES,
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
-            except Exception as launch_err:
-                logger.error("Error lanzando Edge para Autorizaciones: %s", launch_err)
-                raise Exception(
-                    f"No se pudo abrir Microsoft Edge (¿quedó abierto otro proceso usando perfil_edge_interbanking?): {launch_err}"
-                )
+        actualizar_estado("Conectando con sesión de Interbanking...", 12)
+        if True:
+            context, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+                "interbanking", {"width": 1366, "height": 820}
+            )
 
             try:
                 async def handle_dialog(dialog):
                     logger.info("Dialog de Interbanking (Autorizaciones): %s", dialog.message)
                     await dialog.accept()
 
-                context.on("page", lambda nueva_pag: nueva_pag.on("dialog", handle_dialog))
-                page = context.pages[0] if context.pages else await context.new_page()
                 page.on("dialog", handle_dialog)
 
                 token_ya_enviado = False
                 inspeccion_final = None
-                sib_page = None
 
                 for intento in range(1, 4):
                     await verificar_cancelado()
@@ -2676,6 +2851,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                         async with context.expect_page(timeout=15000) as popup_info:
                             await link_aut.click()
                         sib_page = await popup_info.value
+                        sib_page.on("dialog", handle_dialog)
                     except Exception:
                         if "sib1.interbanking.com.ar" in (page.url or "").lower():
                             sib_page = page
@@ -2865,11 +3041,12 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     "message": f"¡Listo! Se autorizaron {cantidad_estimada} proveedor(es) en Interbanking.",
                 }
             finally:
-                if context is not None:
+                if sib_page is not None and sib_page != page:
                     try:
-                        await context.close()
+                        await sib_page.close()
                     except Exception:
                         pass
+                await gestor_sesiones.cerrar_pestana_trabajo(page)
     except asyncio.CancelledError:
         logger.info("Autorización de proveedores cancelada por el usuario.")
         raise HTTPException(status_code=499, detail="Autorización cancelada por el usuario.")
@@ -3008,15 +3185,16 @@ def _lanzar_reinicio_bot(delay_seg: float = 0.8):
 
 
 @app.post("/actualizar-bot")
-def actualizar_bot_api():
+async def actualizar_bot_api():
     if proceso_lock.locked():
         raise HTTPException(
             status_code=409,
             detail="El bot está ocupado en este momento. Esperá a que termine antes de actualizar.",
         )
     try:
-        res = descargar_y_validar_actualizacion()
+        res = await asyncio.to_thread(descargar_y_validar_actualizacion)
         if res.get("actualizado"):
+            await gestor_sesiones.cerrar_solo_contextos_fondo()
             _lanzar_reinicio_bot(delay_seg=0.8)
         return res
     except Exception as e:
