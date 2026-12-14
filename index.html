@@ -1051,7 +1051,10 @@
               </label>
               <span id="contadorSeleccionHistorial" class="text-[10px] font-mono bg-blue-100 text-blue-900 px-1.5 py-0.5 rounded font-bold">0 seleccionados</span>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="btnDescargarSeleccionadosHistorial" onclick="descargarComprobantesSeleccionadosHistorial()" disabled class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded">
+                📑 Descargar Comprobantes
+              </button>
               <button type="button" id="btnLimpiarSeleccionHistorial" onclick="limpiarSeleccionHistorial()" disabled class="ios-btn text-[10px] font-bold px-2 py-0.5 rounded">
                 ✕ Destildar
               </button>
@@ -1059,6 +1062,15 @@
                 🗑️ Borrar Seleccionados
               </button>
             </div>
+          </div>
+
+          <!-- COLA VISUAL DE PAGOS SELECCIONADOS (SE MANTIENE VISIBLE AUNQUE CAMBIES LA BÚSQUEDA) -->
+          <div id="panelSeleccionadosHistorial" class="hidden bg-blue-50/90 border border-blue-300 rounded-lg px-2.5 py-2 space-y-1.5 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+              <span class="font-bold text-blue-900">📌 Cola de comprobantes seleccionados <span class="font-normal text-blue-700">(podés seguir buscando otros pagos, estos quedan guardados)</span></span>
+              <span id="resumenBancosSeleccionados" class="font-mono text-[10px] text-blue-800 font-bold"></span>
+            </div>
+            <div id="chipsSeleccionadosHistorial" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto"></div>
           </div>
 
           <div class="overflow-x-auto bg-white border border-[#a8b4be] rounded-xl max-h-[500px] shadow-sm">
@@ -3286,6 +3298,12 @@
 
     let seleccionadosHistorial = new Set();
 
+    function esItemGaliciaHistorial(item) {
+      const cta = (item.cuenta || '').toString().trim().toUpperCase();
+      const lote = (item.lote || '').toString().trim().toUpperCase();
+      return cta === '288' || cta.startsWith('133') || cta.includes('GALICIA') || lote.includes('GALICIA');
+    }
+
     function actualizarBarraSeleccionHistorial(filtradosActuales = null) {
       const filtrados = filtradosActuales || obtenerRegistrosFiltradosHistorial();
       const totalVisibles = filtrados.length;
@@ -3295,6 +3313,14 @@
       const badge = document.getElementById('contadorSeleccionHistorial');
       if (badge) {
         badge.textContent = `${totalSeleccionados} seleccionado${totalSeleccionados === 1 ? '' : 's'}`;
+      }
+
+      const btnDescargar = document.getElementById('btnDescargarSeleccionadosHistorial');
+      if (btnDescargar) {
+        btnDescargar.disabled = totalSeleccionados === 0;
+        btnDescargar.textContent = totalSeleccionados > 0
+          ? `📑 Descargar Comprobantes (${totalSeleccionados})`
+          : '📑 Descargar Comprobantes';
       }
 
       const btnBorrar = document.getElementById('btnBorrarSeleccionadosHistorial');
@@ -3313,6 +3339,116 @@
       const chkBar = document.getElementById('chkSelectAllHistorialBar');
       if (chkHead) chkHead.checked = todosVisiblesMarcados;
       if (chkBar) chkBar.checked = todosVisiblesMarcados;
+
+      // Renderizar chips visibles de todos los pagos seleccionados (persisten al buscar otros)
+      const panel = document.getElementById('panelSeleccionadosHistorial');
+      const chipsWrap = document.getElementById('chipsSeleccionadosHistorial');
+      const resumenBancos = document.getElementById('resumenBancosSeleccionados');
+      if (panel && chipsWrap) {
+        if (totalSeleccionados === 0) {
+          panel.classList.add('hidden');
+          chipsWrap.innerHTML = '';
+        } else {
+          const itemsSel = historialPagos.filter(it => seleccionadosHistorial.has(String(it.id)));
+          let cntIb = 0;
+          let cntGal = 0;
+          chipsWrap.innerHTML = itemsSel.map(it => {
+            const esGal = esItemGaliciaHistorial(it);
+            if (esGal) cntGal++; else cntIb++;
+            const tagBanco = esGal
+              ? '<span class="bg-orange-600 text-white px-1 rounded text-[9px] font-black">GAL</span>'
+              : '<span class="bg-blue-700 text-white px-1 rounded text-[9px] font-black">IB</span>';
+            const idSafe = String(it.id).replace(/'/g, "\\'");
+            return `
+              <span class="inline-flex items-center gap-1 bg-white border border-blue-300 rounded-md px-2 py-0.5 text-[10px] shadow-xs">
+                ${tagBanco}
+                <strong class="text-gray-900 max-w-[140px] truncate" title="${escapeHtml(it.beneficiario || '')}">${escapeHtml(it.beneficiario || 'S/N')}</strong>
+                <span class="text-gray-500 font-mono">${escapeHtml(it.fecha || '')}</span>
+                <span class="text-green-800 font-mono font-bold">$${escapeHtml(it.importe || '0,00')}</span>
+                <button type="button" onclick="quitarDeSeleccionHistorial('${idSafe}')" class="text-red-500 hover:text-red-700 font-black ml-0.5" title="Quitar de la cola">✕</button>
+              </span>
+            `;
+          }).join('');
+          if (resumenBancos) {
+            const partes = [];
+            if (cntIb > 0) partes.push(`Interbanking: ${cntIb}`);
+            if (cntGal > 0) partes.push(`Galicia: ${cntGal}`);
+            resumenBancos.textContent = partes.join(' | ');
+          }
+          panel.classList.remove('hidden');
+        }
+      }
+    }
+
+    function quitarDeSeleccionHistorial(id) {
+      const key = String(id);
+      seleccionadosHistorial.delete(key);
+      const cb = document.querySelector(`.chk-historial-row[data-id="${CSS.escape(key)}"]`);
+      if (cb) cb.checked = false;
+      renderHistorial();
+    }
+
+    async function descargarComprobantesSeleccionadosHistorial() {
+      const itemsSel = historialPagos.filter(it => seleccionadosHistorial.has(String(it.id)));
+      if (itemsSel.length === 0) return alert('Seleccioná al menos un pago del historial para descargar.');
+
+      const payloadPagos = itemsSel.map(it => ({
+        lote: it.lote || '',
+        fecha: it.fecha || '',
+        cuit: it.cuit || '',
+        beneficiario: it.beneficiario || '',
+        cuenta: it.cuenta || '',
+        importe: it.importe || '',
+        banco: esItemGaliciaHistorial(it) ? 'galicia' : 'interbanking'
+      }));
+
+      iniciarModalProgreso(`Descarga múltiple (${payloadPagos.length} comprobante${payloadPagos.length === 1 ? '' : 's'})`);
+
+      try {
+        const resp = await fetch('http://127.0.0.1:5000/descargar-comprobantes-lote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pagos: payloadPagos })
+        });
+        const raw = await resp.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch (_) { data = { detail: raw }; }
+
+        if (resp.status === 404) {
+          throw new Error('Tu bot local todavía no tiene la descarga múltiple. Entrá a ⚙️ Ajustes → ⬆️ Actualizar Bot (o reiniciá el bot) y probá de nuevo.');
+        }
+        if (!resp.ok) {
+          throw new Error(data.detail || `Error HTTP ${resp.status}`);
+        }
+
+        cerrarModalProgreso();
+        const okList = Array.isArray(data.descargados) ? data.descargados : [];
+        const errList = Array.isArray(data.errores) ? data.errores : [];
+
+        if (okList.length > 0) {
+          const ultimaRuta = okList[okList.length - 1].ruta_completa || data.carpeta || '';
+          mostrarToastDescarga(
+            `${okList.length}/${data.total} comprobantes descargados`,
+            ultimaRuta
+          );
+        }
+
+        if (errList.length > 0) {
+          const detalleErr = errList.map(e => `• ${e.beneficiario} (${e.banco}): ${e.error}`).join('\n');
+          alert(`⚠️ Descarga múltiple finalizada: ${okList.length} OK, ${errList.length} con error.\n\nErrores:\n${detalleErr}`);
+        } else if (okList.length > 0) {
+          // Limpiar selección solo si salieron todos bien
+          limpiarSeleccionHistorial();
+        }
+      } catch (err) {
+        cerrarModalProgreso();
+        const msg = (err && err.message) ? err.message : String(err);
+        if (/failed to fetch/i.test(msg)) {
+          alert('❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\nAsegurate de tener ejecutando iniciar_en_segundo_plano.bat.');
+        } else if (!/cancelad/i.test(msg)) {
+          alert(`❌ Error en descarga múltiple:\n${msg}`);
+        }
+      }
     }
 
     function toggleSeleccionFilaHistorial(id, checked) {
