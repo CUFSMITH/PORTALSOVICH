@@ -1483,7 +1483,6 @@
           const { error } = await supabaseClient
             .from('historial_pagos')
             .delete()
-            .eq('user_id', supabaseUser.id)
             .in('id', chunk);
           if (error) throw error;
         }
@@ -1554,28 +1553,57 @@
       }, 600);
     }
 
+    let ultimoRefreshHistorialTs = 0;
+
+    async function traerTodoHistorialCompartido() {
+      let todosPagos = [];
+      let desde = 0;
+      const pageSize = 1000;
+      while (true) {
+        const { data, error } = await supabaseClient
+          .from('historial_pagos')
+          .select('id, fecha, lote, cuit, beneficiario, importe, cbu, cuenta')
+          .range(desde, desde + pageSize - 1);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        todosPagos = todosPagos.concat(data);
+        if (data.length < pageSize) break;
+        desde += pageSize;
+      }
+      ultimoRefreshHistorialTs = Date.now();
+      return todosPagos;
+    }
+
+    async function refrescarHistorialCompartidoSiCorresponde() {
+      if (!supabaseClient || !supabaseUser) return;
+      if (Date.now() - ultimoRefreshHistorialTs < 15000) return;
+      try {
+        const todosPagos = await traerTodoHistorialCompartido();
+        historialPagos = todosPagos.map(row => ({
+          id: row.id,
+          fecha: row.fecha || '',
+          lote: row.lote || '',
+          cuit: row.cuit || '',
+          beneficiario: row.beneficiario || '',
+          importe: row.importe || '0,00',
+          cbu: row.cbu || '',
+          cuenta: row.cuenta || 'S/D'
+        }));
+        guardarSoloLocalStorage();
+        renderHistorial();
+      } catch (e) {
+        console.warn('No se pudo refrescar historial compartido:', e);
+      }
+    }
+
     async function cargarTodoDesdeSupabase() {
       if (!supabaseClient || !supabaseUser) return false;
       setEstadoSyncNube('🔄 Sincronizando...', 'text-amber-300');
       try {
-        // 1. Traer TODOS los pagos del historial (paginando de a 1000)
-        let todosPagos = [];
-        let desde = 0;
-        const pageSize = 1000;
-        while (true) {
-          const { data, error } = await supabaseClient
-            .from('historial_pagos')
-            .select('id, fecha, lote, cuit, beneficiario, importe, cbu, cuenta')
-            .eq('user_id', supabaseUser.id)
-            .range(desde, desde + pageSize - 1);
-          if (error) throw error;
-          if (!data || data.length === 0) break;
-          todosPagos = todosPagos.concat(data);
-          if (data.length < pageSize) break;
-          desde += pageSize;
-        }
+        // 1. Traer TODOS los pagos del historial compartido del equipo (paginando de a 1000)
+        const todosPagos = await traerTodoHistorialCompartido();
 
-        // 2. Traer estado del portal (lotes consolidados, contadores, fecha)
+        // 2. Traer estado del portal propio de cada usuario (lotes pendientes del día, contadores, fecha)
         const { data: estadoNube, error: errEstado } = await supabaseClient
           .from('estado_portal')
           .select('*')
@@ -1758,6 +1786,7 @@
       } else if (seccion === 'historial') {
         document.getElementById('sec-historial').classList.remove('hidden');
         renderHistorial();
+        refrescarHistorialCompartidoSiCorresponde();
       } else if (seccion === 'ajustes' || seccion === 'saldos') {
         document.getElementById('sec-ajustes').classList.remove('hidden');
         inicializarSeccionSaldos();
