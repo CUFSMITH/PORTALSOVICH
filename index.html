@@ -3421,7 +3421,7 @@
           throw new Error(data.detail || `Error HTTP ${resp.status}`);
         }
 
-        cerrarModalProgreso();
+        finalizarModalProgreso();
         const okList = Array.isArray(data.descargados) ? data.descargados : [];
         const errList = Array.isArray(data.errores) ? data.errores : [];
 
@@ -3441,7 +3441,7 @@
           limpiarSeleccionHistorial();
         }
       } catch (err) {
-        cerrarModalProgreso();
+        detenerTodoElFlujo();
         const msg = (err && err.message) ? err.message : String(err);
         if (/failed to fetch/i.test(msg)) {
           alert('❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\nAsegurate de tener ejecutando iniciar_en_segundo_plano.bat.');
