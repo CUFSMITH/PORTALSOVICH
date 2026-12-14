@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.14-5"
+BOT_VERSION = "2026.12.14-6"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -2468,6 +2468,442 @@ async def consultar_saldos_api():
         except Exception as e:
             logger.error("Error en /consultar-saldos: %s\n%s", e, traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
+        finally:
+            estado_global["proceso_activo"] = False
+            estado_global["solicitando_token"] = False
+            estado_global["token_ingresado"] = None
+
+
+# =====================================================================
+# AUTORIZACIÓN DE PROVEEDORES EN INTERBANKING (ABM -> AUTORIZACIONES)
+# =====================================================================
+
+async def _buscar_boton_autorizar_en_contexto(ctx):
+    """Busca el botón/enlace 'Autorizar' dentro de una página o frame de SIB1."""
+    candidatos = [
+        ctx.locator('input[type="button"][value*="Autorizar" i], input[type="submit"][value*="Autorizar" i]').first,
+        ctx.get_by_role("button", name=re.compile(r"^\s*Autorizar\s*$", re.I)).first,
+        ctx.get_by_role("link", name=re.compile(r"^\s*Autorizar\s*$", re.I)).first,
+        ctx.locator('button:has-text("Autorizar"), a:has-text("Autorizar")').first,
+        ctx.locator('input[type="image"][alt*="Autorizar" i], img[alt*="Autorizar" i]').first,
+    ]
+    for loc in candidatos:
+        try:
+            if await loc.is_visible():
+                return loc
+        except Exception:
+            continue
+    return None
+
+
+async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
+    """
+    Inspecciona la ventana sib1.interbanking.com.ar/index.jsp y todos sus frames.
+    Devuelve:
+      - {"estado": "sesion_expirada"} si rebotó a cas/logout o muestra 'Ingresar Nuevamente'
+      - {"estado": "sin_registros"} si muestra el cartel 'No se encontraron registros.'
+      - {"estado": "listo", "frame_tabla": fr, "frame_boton": fr_btn, "boton": btn} si hay tabla/botón
+      - {"estado": "cargando"} si todavía no terminó de renderizar
+    """
+    url_actual = (sib_page.url or "").lower()
+    if "cas/logout" in url_actual or "auth.interbanking.com.ar" in url_actual or "www.interbanking.com.ar" in url_actual:
+        return {"estado": "sesion_expirada"}
+
+    contextos = [sib_page] + list(sib_page.frames)
+
+    for ctx in contextos:
+        try:
+            if await ctx.locator("a.buttonOK").first.is_visible():
+                return {"estado": "sesion_expirada"}
+        except Exception:
+            pass
+        try:
+            link_reing = ctx.get_by_role("link", name=re.compile(r"Ingresar Nuevamente", re.I)).first
+            if await link_reing.is_visible():
+                return {"estado": "sesion_expirada"}
+        except Exception:
+            pass
+
+    for ctx in contextos:
+        try:
+            cuerpo = (await ctx.locator("body").inner_text()).strip()
+            if not cuerpo:
+                continue
+            if re.search(r"ingresar\s+nuevamente|por\s+razones\s+de\s+seguridad", cuerpo, re.I):
+                return {"estado": "sesion_expirada"}
+            if re.search(
+                r"no\s+se\s+encontraron\s+registros|no\s+existen\s+registros|no\s+hay\s+registros|sin\s+registros\s+pendientes",
+                cuerpo,
+                re.I,
+            ):
+                return {"estado": "sin_registros", "detalle": cuerpo[:160]}
+        except Exception:
+            continue
+
+    frame_tabla = None
+    frame_boton = None
+    boton_aut = None
+
+    for ctx in contextos:
+        try:
+            vis_cbs = await ctx.locator('input[type="checkbox"]:visible').count()
+            if vis_cbs > 0 and frame_tabla is None:
+                frame_tabla = ctx
+        except Exception:
+            pass
+        if boton_aut is None:
+            btn = await _buscar_boton_autorizar_en_contexto(ctx)
+            if btn is not None:
+                boton_aut = btn
+                frame_boton = ctx
+
+    if frame_tabla is not None and boton_aut is not None:
+        return {
+            "estado": "listo",
+            "frame_tabla": frame_tabla,
+            "frame_boton": frame_boton,
+            "boton": boton_aut,
+        }
+
+    return {"estado": "cargando"}
+
+
+async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
+    context = None
+    try:
+        actualizar_estado("Iniciando Microsoft Edge en segundo plano...", 12)
+        async with async_playwright() as p:
+            try:
+                context = await p.chromium.launch_persistent_context(
+                    user_data_dir=PERFIL_EDGE,
+                    channel="msedge",
+                    headless=BOT_HEADLESS,
+                    user_agent=USER_AGENT_EDGE,
+                    viewport={"width": 1366, "height": 820},
+                    accept_downloads=True,
+                    downloads_path=CARPETA_COMPROBANTES,
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+            except Exception as launch_err:
+                logger.error("Error lanzando Edge para Autorizaciones: %s", launch_err)
+                raise Exception(
+                    f"No se pudo abrir Microsoft Edge (¿quedó abierto otro proceso usando perfil_edge_interbanking?): {launch_err}"
+                )
+
+            try:
+                async def handle_dialog(dialog):
+                    logger.info("Dialog de Interbanking (Autorizaciones): %s", dialog.message)
+                    await dialog.accept()
+
+                context.on("page", lambda nueva_pag: nueva_pag.on("dialog", handle_dialog))
+                page = context.pages[0] if context.pages else await context.new_page()
+                page.on("dialog", handle_dialog)
+
+                token_ya_enviado = False
+                inspeccion_final = None
+                sib_page = None
+
+                for intento in range(1, 4):
+                    await verificar_cancelado()
+                    actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 18 + intento * 8)
+
+                    url_p = (page.url or "").lower()
+                    if (
+                        "interbanking.com.ar" not in url_p
+                        or "cas/logout" in url_p
+                        or "www.interbanking.com.ar" in url_p
+                    ):
+                        await page.goto(URL_LOGIN, timeout=60000)
+                        await asyncio.sleep(1.5)
+
+                    # Si cayó en pantalla de sesión cerrada, tocar Ingresar Nuevamente / Ingresá
+                    try:
+                        lnk_re = page.get_by_role("link", name=re.compile(r"Ingresar Nuevamente", re.I)).first
+                        if await esperar_visible(lnk_re, 1000):
+                            await lnk_re.click()
+                            await asyncio.sleep(1.5)
+                    except Exception:
+                        pass
+
+                    token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                    await verificar_cancelado()
+
+                    if "web.interbanking.com.ar" not in (page.url or "").lower():
+                        await page.goto("https://web.interbanking.com.ar/", timeout=60000)
+                        await page.wait_for_load_state("domcontentloaded")
+                        await asyncio.sleep(1.8)
+                        token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+
+                    # Cerrar cartel de bienvenida si aparece
+                    try:
+                        btn_popup_close = page.get_by_test_id("welcome-popup__close-button").first
+                        if await esperar_visible(btn_popup_close, 2200):
+                            await btn_popup_close.click()
+                            await asyncio.sleep(0.4)
+                    except Exception:
+                        pass
+
+                    btn_admin = page.get_by_test_id("item-seccionAdministrativa").first
+                    if not await esperar_visible(btn_admin, 12000):
+                        logger.info("No se vio item-seccionAdministrativa en intento %d (URL=%s)", intento, page.url)
+                        await page.goto("https://web.interbanking.com.ar/", timeout=60000)
+                        await asyncio.sleep(2.0)
+                        continue
+
+                    actualizar_estado("Entrando a Sección Administrativa -> ABM...", 62)
+                    await btn_admin.click()
+                    await asyncio.sleep(0.5)
+
+                    btn_abm = page.get_by_test_id("abm").first
+                    if not await esperar_visible(btn_abm, 8000):
+                        logger.info("No se vio opción ABM en intento %d", intento)
+                        continue
+                    await btn_abm.click()
+                    await asyncio.sleep(0.5)
+
+                    link_aut = page.get_by_role("link", name=re.compile(r"^\s*Autorizaciones\s*$", re.I)).first
+                    if not await esperar_visible(link_aut, 6000):
+                        link_aut = page.locator("a, button").filter(
+                            has_text=re.compile(r"^\s*Autorizaciones\s*$", re.I)
+                        ).first
+                        if not await esperar_visible(link_aut, 4000):
+                            logger.info("No se encontró link Autorizaciones en intento %d", intento)
+                            continue
+
+                    actualizar_estado("Abriendo ventana de Autorizaciones...", 70)
+                    sib_page = None
+                    try:
+                        async with context.expect_page(timeout=15000) as popup_info:
+                            await link_aut.click()
+                        sib_page = await popup_info.value
+                    except Exception:
+                        if "sib1.interbanking.com.ar" in (page.url or "").lower():
+                            sib_page = page
+
+                    if sib_page is None:
+                        logger.warning("No se abrió la ventana popup de Autorizaciones en intento %d", intento)
+                        continue
+
+                    await sib_page.wait_for_load_state("domcontentloaded")
+                    await asyncio.sleep(2.0)
+
+                    # Esperar hasta ~11s a que carguen los frames internos de SIB1
+                    estado_sib = {"estado": "cargando"}
+                    inicio_sib = time.time()
+                    while time.time() - inicio_sib < 11.0:
+                        await verificar_cancelado()
+                        estado_sib = await _inspeccionar_sib1_autorizaciones(sib_page)
+                        if estado_sib["estado"] != "cargando":
+                            break
+                        await asyncio.sleep(0.6)
+
+                    if estado_sib["estado"] == "sesion_expirada":
+                        logger.info("SIB1 cerró la sesión al abrir Autorizaciones (intento %d). Reingresando...", intento)
+                        actualizar_estado("Interbanking reinició la sesión al abrir ABM. Reingresando...", 35)
+                        token_ya_enviado = False
+                        if sib_page != page:
+                            try:
+                                await sib_page.close()
+                            except Exception:
+                                pass
+                        sib_page = None
+                        await page.goto("https://web.interbanking.com.ar/", timeout=60000)
+                        await asyncio.sleep(1.8)
+                        continue
+
+                    inspeccion_final = estado_sib
+                    break
+
+                if not inspeccion_final or inspeccion_final["estado"] == "cargando":
+                    pag_captura = sib_page or page
+                    try:
+                        await pag_captura.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                    except Exception:
+                        pass
+                    raise Exception(
+                        "No se pudo detectar la tabla de Autorizaciones ni el cartel 'No se encontraron registros'. "
+                        "Revisá ultimo_error.png y bot_log.txt."
+                    )
+
+                if inspeccion_final["estado"] == "sin_registros":
+                    actualizar_estado("No hay proveedores pendientes para autorizar.", 100)
+                    logger.info("Autorizaciones SIB1: No se encontraron registros pendientes.")
+                    return {
+                        "ok": True,
+                        "sin_pendientes": True,
+                        "cantidad": 0,
+                        "message": "No hay proveedores pendientes para autorizar en Interbanking.",
+                    }
+
+                # Caso: hay proveedores pendientes para autorizar
+                await verificar_cancelado()
+                frame_tabla = inspeccion_final["frame_tabla"]
+                boton_aut = inspeccion_final["boton"]
+
+                actualizar_estado("Seleccionando todos los proveedores pendientes...", 82)
+
+                # 1. Intentar casilla cabecera "seleccionar todos"
+                selectores_cabecera = [
+                    'th input[type="checkbox"]:visible',
+                    'thead input[type="checkbox"]:visible',
+                    'tr.titulo input[type="checkbox"]:visible',
+                    'tr.header input[type="checkbox"]:visible',
+                    'input[type="checkbox"][name*="all" i]:visible',
+                    'input[type="checkbox"][name*="todos" i]:visible',
+                    'input[type="checkbox"][id*="all" i]:visible',
+                    'input[type="checkbox"][id*="todos" i]:visible',
+                    'input[type="checkbox"][onclick*="todos" i]:visible',
+                    'input[type="checkbox"][onclick*="all" i]:visible',
+                    'input[type="checkbox"][onclick*="select" i]:visible',
+                    'input[type="checkbox"][onclick*="check" i]:visible',
+                    'input[type="checkbox"][onclick*="marcar" i]:visible',
+                ]
+
+                cabecera_usada = False
+                for sel_cab in selectores_cabecera:
+                    try:
+                        loc_cab = frame_tabla.locator(sel_cab).first
+                        if await loc_cab.is_visible() and await loc_cab.is_enabled():
+                            await loc_cab.scroll_into_view_if_needed()
+                            if not await loc_cab.is_checked():
+                                await loc_cab.click()
+                            cabecera_usada = True
+                            await asyncio.sleep(0.5)
+                            break
+                    except Exception:
+                        continue
+
+                # Si no matcheó un selector explícito pero hay >=2 checkboxes y el primero tiene onclick/onchange (típico SIB1)
+                todos_cbs = [
+                    cb for cb in await frame_tabla.locator('input[type="checkbox"]:visible').all()
+                    if await cb.is_enabled()
+                ]
+                if not cabecera_usada and len(todos_cbs) >= 2:
+                    try:
+                        attr_onclick = (await todos_cbs[0].get_attribute("onclick") or "") + (
+                            await todos_cbs[0].get_attribute("onchange") or ""
+                        )
+                        if attr_onclick.strip():
+                            await todos_cbs[0].scroll_into_view_if_needed()
+                            if not await todos_cbs[0].is_checked():
+                                await todos_cbs[0].click()
+                            cabecera_usada = True
+                            await asyncio.sleep(0.5)
+                    except Exception:
+                        pass
+
+                # 2. Verificar que TODOS los checkboxes habilitados hayan quedado tildados (respaldo individual)
+                todos_cbs_post = [
+                    cb for cb in await frame_tabla.locator('input[type="checkbox"]:visible').all()
+                    if await cb.is_enabled()
+                ]
+                tildados = 0
+                for cb in todos_cbs_post:
+                    try:
+                        if not await cb.is_checked():
+                            await cb.scroll_into_view_if_needed()
+                            await cb.click()
+                            await asyncio.sleep(0.12)
+                        if await cb.is_checked():
+                            tildados += 1
+                    except Exception:
+                        continue
+
+                if tildados == 0:
+                    raise Exception("Se encontraron casillas en Autorizaciones pero no se pudo tildar ninguna.")
+
+                cantidad_estimada = (tildados - 1) if (cabecera_usada and tildados > 1) else tildados
+                actualizar_estado(f"Tocando botón Autorizar ({cantidad_estimada} proveedor/es)...", 90)
+
+                # Re-obtener el botón Autorizar por si el DOM se refrescó al tildar
+                btn_final = await _buscar_boton_autorizar_en_contexto(inspeccion_final["frame_boton"])
+                if btn_final is None:
+                    for ctx in [sib_page] + list(sib_page.frames):
+                        btn_final = await _buscar_boton_autorizar_en_contexto(ctx)
+                        if btn_final is not None:
+                            break
+                if btn_final is None:
+                    btn_final = boton_aut
+
+                await btn_final.scroll_into_view_if_needed()
+                await btn_final.click()
+                await asyncio.sleep(2.5)
+
+                # 3. Por si Interbanking muestra un paso extra de Confirmar / Aceptar o Token
+                for ctx in [sib_page] + list(sib_page.frames):
+                    try:
+                        campo_tok = await buscar_campo_token(ctx)
+                        if campo_tok is not None:
+                            await esperar_y_completar_token(sib_page, campo_tok)
+                            break
+                    except Exception:
+                        pass
+
+                for ctx in [sib_page] + list(sib_page.frames):
+                    try:
+                        btn_conf = ctx.locator(
+                            'input[type="button"][value="Confirmar" i], '
+                            'input[type="submit"][value="Confirmar" i], '
+                            'button:has-text("Confirmar"), '
+                            'input[type="button"][value="Aceptar" i], '
+                            'input[type="submit"][value="Aceptar" i]'
+                        ).first
+                        if await btn_conf.is_visible():
+                            logger.info("Confirmando paso adicional en Autorizaciones SIB1...")
+                            await btn_conf.click()
+                            await asyncio.sleep(2.0)
+                            break
+                    except Exception:
+                        pass
+
+                actualizar_estado("¡Proveedores autorizados en Interbanking!", 100)
+                logger.info("Autorización completada con éxito (%d proveedor/es).", cantidad_estimada)
+                return {
+                    "ok": True,
+                    "sin_pendientes": False,
+                    "cantidad": cantidad_estimada,
+                    "message": f"¡Listo! Se autorizaron {cantidad_estimada} proveedor(es) en Interbanking.",
+                }
+            finally:
+                if context is not None:
+                    try:
+                        await context.close()
+                    except Exception:
+                        pass
+    except asyncio.CancelledError:
+        logger.info("Autorización de proveedores cancelada por el usuario.")
+        raise HTTPException(status_code=499, detail="Autorización cancelada por el usuario.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error en /autorizar-proveedores: %s\n%s", e, traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/autorizar-proveedores")
+async def autorizar_proveedores_api():
+    global estado_global
+
+    if not IB_USUARIO or not IB_PASSWORD:
+        raise HTTPException(
+            status_code=500,
+            detail="Faltan credenciales de Interbanking en tu archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
+        )
+
+    if proceso_lock.locked():
+        raise HTTPException(
+            status_code=409,
+            detail="El bot ya está ejecutando otra tarea en este momento. Esperá a que termine o cancelala primero.",
+        )
+
+    async with proceso_lock:
+        estado_global["cancelar_proceso"] = False
+        estado_global["proceso_activo"] = True
+        estado_global["solicitando_token"] = False
+        estado_global["token_ingresado"] = None
+        actualizar_estado("Preparando autorización de proveedores en Interbanking...", 8)
+        try:
+            return await ejecutar_autorizacion_proveedores_interbanking()
         finally:
             estado_global["proceso_activo"] = False
             estado_global["solicitando_token"] = False

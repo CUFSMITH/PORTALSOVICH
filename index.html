@@ -600,6 +600,28 @@
         </button>
       </nav>
 
+      <!-- AUTORIZAR PROVEEDORES INTERBANKING + AVISO A COMPAÑEROS -->
+      <div class="flex flex-col gap-1 shrink-0">
+        <div class="flex items-stretch gap-1">
+          <button id="btnAutorizarProveedoresSidebar" onclick="ejecutarAutorizarProveedoresInterbanking()" class="ios-btn flex-1 text-[10px] py-1 px-2 font-bold flex items-center justify-center gap-1.5 text-blue-950 truncate" title="Entrar a Interbanking y autorizar todos los proveedores pendientes">
+            <span id="iconoBtnAutorizarProv">✅</span>
+            <span id="textoBtnAutorizarProv" class="truncate">Autorizar Proveedores</span>
+          </button>
+          <button id="btnPedirAutorizacionProv" onclick="togglePedidoAutorizacionProveedores()" class="ios-btn w-7 py-1 text-[11px] font-bold flex items-center justify-center shrink-0" title="Avisar a mis compañeros que hay proveedores pendientes para autorizar">
+            🔔
+          </button>
+        </div>
+        <div id="bannerAvisoAutorizarProv" class="hidden rounded border border-amber-500 bg-gradient-to-r from-amber-100 via-yellow-50 to-amber-100 px-2 py-1 text-[10px] text-amber-950 shadow-sm flex items-center justify-between gap-1.5">
+          <div class="leading-tight min-w-0">
+            <div class="font-black uppercase tracking-tight text-amber-900 flex items-center gap-1">
+              <span>🚨</span> <span class="truncate">¡Proveedores por autorizar!</span>
+            </div>
+            <div id="detalleAvisoAutorizarProv" class="text-[9px] text-amber-800 truncate">Pedido por compañero</div>
+          </div>
+          <button onclick="establecerAvisoAutorizarProv(false)" class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/80 hover:bg-white border border-amber-400 text-amber-900 shrink-0" title="Quitar aviso para todo el equipo">✕</button>
+        </div>
+      </div>
+
       <div class="flex items-center justify-between bg-white px-2 py-0.5 border border-[#a8b4be] rounded text-[10px] shadow-sm shrink-0">
         <div class="flex items-center gap-0.5">
           <button onclick="cambiarDia(-1)" class="btn-sq-micro" title="Anterior">◄</button>
@@ -711,6 +733,25 @@
             <span>🔄</span> <span>Actualizar</span>
           </button>
         </div>
+      </div>
+    </div>
+
+    <!-- CARTEL GLOBAL DE AVISO DE PROVEEDORES POR AUTORIZAR -->
+    <div id="bannerGlobalAutorizarProv" class="hidden rounded-lg border-2 border-amber-500 bg-gradient-to-r from-amber-100 via-yellow-50 to-amber-100 px-3 py-2 shadow-md flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="text-base">🚨</span>
+        <div class="text-xs text-amber-950 leading-snug">
+          <span class="font-black uppercase">¡Hay proveedores pendientes para autorizar en Interbanking!</span>
+          <span id="detalleGlobalAutorizarProv" class="ml-1 font-semibold text-amber-800"></span>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button onclick="ejecutarAutorizarProveedoresInterbanking()" class="ios-btn-green text-[11px] font-bold px-3 py-1 rounded flex items-center gap-1">
+          <span>✅</span> <span>Autorizar Ahora</span>
+        </button>
+        <button onclick="establecerAvisoAutorizarProv(false)" class="ios-btn text-[10px] font-bold px-2 py-1 rounded text-amber-900" title="Descartar aviso para todo el equipo">
+          ✕ Quitar aviso
+        </button>
       </div>
     </div>
 
@@ -1533,7 +1574,8 @@
         const { error } = await supabaseClient
           .from('historial_pagos')
           .delete()
-          .eq('user_id', supabaseUser.id);
+          .eq('user_id', supabaseUser.id)
+          .neq('id', '__SISTEMA_AVISO_AUTORIZAR_PROV__');
         if (error) throw error;
         setEstadoSyncNube('🟢 Nube OK', 'text-green-300', '');
         return true;
@@ -1587,6 +1629,7 @@
 
     async function traerTodoHistorialCompartido() {
       let todosPagos = [];
+      let filaAvisoDetectada = null;
       let desde = 0;
       const pageSize = 1000;
       while (true) {
@@ -1596,9 +1639,21 @@
           .range(desde, desde + pageSize - 1);
         if (error) throw error;
         if (!data || data.length === 0) break;
-        todosPagos = todosPagos.concat(data);
+        data.forEach(row => {
+          const idStr = String(row.id || '');
+          if (idStr.startsWith('__SISTEMA_')) {
+            if (idStr === '__SISTEMA_AVISO_AUTORIZAR_PROV__' && row.lote === 'PENDIENTE') {
+              filaAvisoDetectada = row;
+            }
+          } else {
+            todosPagos.push(row);
+          }
+        });
         if (data.length < pageSize) break;
         desde += pageSize;
+      }
+      if (typeof aplicarAvisoDesdeFilaDB === 'function') {
+        aplicarAvisoDesdeFilaDB(filaAvisoDetectada, true);
       }
       ultimoRefreshHistorialTs = Date.now();
       return todosPagos;
@@ -1629,6 +1684,9 @@
     async function cargarTodoDesdeSupabase() {
       if (!supabaseClient || !supabaseUser) return false;
       setEstadoSyncNube('🔄 Sincronizando...', 'text-amber-300');
+      if (typeof inicializarCanalAvisosEquipo === 'function') {
+        inicializarCanalAvisosEquipo();
+      }
       try {
         // 1. Traer TODOS los pagos del historial compartido del equipo (paginando de a 1000)
         const todosPagos = await traerTodoHistorialCompartido();
@@ -1758,9 +1816,11 @@
         try {
           const parsed = JSON.parse(guardado);
           lotesConsolidados = parsed.lotesConsolidados || [];
-          historialPagos = (parsed.historialPagos || []).map((h, idx) => (
-            h && h.id !== undefined && h.id !== null ? h : { ...h, id: Date.now() + idx + Math.random() }
-          ));
+          historialPagos = (parsed.historialPagos || [])
+            .filter(h => !String((h && h.id) || '').startsWith('__SISTEMA_'))
+            .map((h, idx) => (
+              h && h.id !== undefined && h.id !== null ? h : { ...h, id: Date.now() + idx + Math.random() }
+            ));
           contadorLotes = parsed.contadorLotes || 1;
           contadorManuales = parsed.contadorManuales || 1;
           contadorGalicia = parsed.contadorGalicia || 1;
@@ -3079,14 +3139,14 @@
       document.getElementById('modalTokenInterbanking').style.display = "none";
     }
 
-    function finalizarModalProgreso() {
+    function finalizarModalProgreso(mensajeFinal = "¡Comprobante completado!") {
       clearInterval(intervaloProgreso);
       clearInterval(pollingTokenInterval);
       tokenModalAbierto = false;
       progresoRealActivo = false;
       document.getElementById('progresoBarraFill').style.width = "100%";
       document.getElementById('progresoPorcentaje').textContent = "100%";
-      document.getElementById('progresoEstadoTexto').textContent = "¡Comprobante completado!";
+      document.getElementById('progresoEstadoTexto').textContent = mensajeFinal;
       setTimeout(() => {
         document.getElementById('modalProgresoDescarga').style.display = "none";
       }, 450);
@@ -4340,6 +4400,331 @@
           btn.disabled = false;
           btn.innerHTML = '<span>⬆️</span> <span>Actualizar Bot</span>';
         }
+      }
+    }
+
+    // =========================================================================
+    // AUTORIZAR PROVEEDORES INTERBANKING + AVISO EN TIEMPO REAL AL EQUIPO
+    // =========================================================================
+    const ID_AVISO_AUTORIZAR_PROV = '__SISTEMA_AVISO_AUTORIZAR_PROV__';
+    const TITULO_ORIGINAL_PORTAL = document.title || 'MEGA PORTAL ANIMAL';
+
+    let avisoAutorizarProvState = {
+      activo: false,
+      usuario: '',
+      uid: '',
+      hora: '',
+      ts: 0
+    };
+    let canalAvisosEquipo = null;
+    let avisoEquipoPollingTimer = null;
+    let ultimoTsAvisoSonado = 0;
+    let autorizandoProveedoresActivo = false;
+
+    function obtenerNombreCortoUsuarioActual() {
+      if (supabaseUser && supabaseUser.email) {
+        return supabaseUser.email.split('@')[0];
+      }
+      const saved = localStorage.getItem(PORTAL_LAST_EMAIL_KEY) || '';
+      if (saved) return saved.split('@')[0];
+      return 'Compañero';
+    }
+
+    function sonarAvisoPedidoAutorizacion() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const ahora = ctx.currentTime;
+        const notas = [660, 880, 1046];
+        notas.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, ahora + idx * 0.16);
+          gain.gain.setValueAtTime(0.001, ahora + idx * 0.16);
+          gain.gain.exponentialRampToValueAtTime(0.22, ahora + idx * 0.16 + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, ahora + idx * 0.16 + 0.15);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ahora + idx * 0.16);
+          osc.stop(ahora + idx * 0.16 + 0.16);
+        });
+        setTimeout(() => { try { ctx.close(); } catch (_) {} }, 900);
+      } catch (_) {}
+    }
+
+    function renderEstadoAvisoAutorizarProv() {
+      const btnAut = document.getElementById('btnAutorizarProveedoresSidebar');
+      const iconoAut = document.getElementById('iconoBtnAutorizarProv');
+      const btnCampana = document.getElementById('btnPedirAutorizacionProv');
+      const bannerSidebar = document.getElementById('bannerAvisoAutorizarProv');
+      const detalleSidebar = document.getElementById('detalleAvisoAutorizarProv');
+      const bannerGlobal = document.getElementById('bannerGlobalAutorizarProv');
+      const detalleGlobal = document.getElementById('detalleGlobalAutorizarProv');
+
+      const activo = Boolean(avisoAutorizarProvState.activo);
+      const quien = avisoAutorizarProvState.usuario || 'un compañero';
+      const horaTxt = avisoAutorizarProvState.hora ? ` (${avisoAutorizarProvState.hora})` : '';
+      const leyenda = `Pedido por ${quien}${horaTxt}`;
+
+      if (activo) {
+        if (btnAut && !autorizandoProveedoresActivo) {
+          btnAut.className = 'ios-btn-green flex-1 text-[10px] py-1 px-2 font-bold flex items-center justify-center gap-1.5 truncate ring-2 ring-amber-400';
+        }
+        if (iconoAut && !autorizandoProveedoresActivo) iconoAut.textContent = '🚨';
+        if (btnCampana) {
+          btnCampana.className = 'w-7 py-1 text-[11px] font-bold flex items-center justify-center shrink-0 rounded border border-amber-600 bg-amber-300 hover:bg-amber-400 text-amber-950 shadow-inner';
+          btnCampana.title = `Aviso activo (${leyenda}). Tocá de nuevo para quitar el aviso.`;
+        }
+        if (detalleSidebar) detalleSidebar.textContent = leyenda;
+        if (bannerSidebar) bannerSidebar.classList.remove('hidden');
+        if (detalleGlobal) detalleGlobal.textContent = `— ${leyenda}`;
+        if (bannerGlobal) bannerGlobal.classList.remove('hidden');
+        document.title = `🚨 [AUTORIZAR PROV.] ${TITULO_ORIGINAL_PORTAL}`;
+      } else {
+        if (btnAut && !autorizandoProveedoresActivo) {
+          btnAut.className = 'ios-btn flex-1 text-[10px] py-1 px-2 font-bold flex items-center justify-center gap-1.5 text-blue-950 truncate';
+        }
+        if (iconoAut && !autorizandoProveedoresActivo) iconoAut.textContent = '✅';
+        if (btnCampana) {
+          btnCampana.className = 'ios-btn w-7 py-1 text-[11px] font-bold flex items-center justify-center shrink-0';
+          btnCampana.title = 'Avisar a mis compañeros que hay proveedores pendientes para autorizar';
+        }
+        if (bannerSidebar) bannerSidebar.classList.add('hidden');
+        if (bannerGlobal) bannerGlobal.classList.add('hidden');
+        document.title = TITULO_ORIGINAL_PORTAL;
+      }
+    }
+
+    function aplicarEstadoAvisoAutorizarProv(nuevo, silenciarSonido = false) {
+      const eraActivo = avisoAutorizarProvState.activo;
+      const tsNuevo = Number((nuevo && nuevo.ts) || 0);
+      avisoAutorizarProvState = {
+        activo: Boolean(nuevo && nuevo.activo),
+        usuario: (nuevo && nuevo.usuario) ? String(nuevo.usuario) : '',
+        uid: (nuevo && nuevo.uid) ? String(nuevo.uid) : '',
+        hora: (nuevo && nuevo.hora) ? String(nuevo.hora) : '',
+        ts: tsNuevo
+      };
+      renderEstadoAvisoAutorizarProv();
+
+      const miUid = (supabaseUser && supabaseUser.id) ? String(supabaseUser.id) : '';
+      const esDeOtro = !miUid || !avisoAutorizarProvState.uid || avisoAutorizarProvState.uid !== miUid;
+
+      if (
+        avisoAutorizarProvState.activo &&
+        !silenciarSonido &&
+        esDeOtro &&
+        (!eraActivo || (tsNuevo > 0 && tsNuevo !== ultimoTsAvisoSonado))
+      ) {
+        ultimoTsAvisoSonado = tsNuevo || Date.now();
+        sonarAvisoPedidoAutorizacion();
+      }
+    }
+
+    function aplicarAvisoDesdeFilaDB(fila, silenciarSonido = false) {
+      if (fila && fila.lote === 'PENDIENTE') {
+        aplicarEstadoAvisoAutorizarProv({
+          activo: true,
+          usuario: fila.beneficiario || 'Compañero',
+          uid: fila.cbu || '',
+          hora: fila.fecha || '',
+          ts: Number(fila.cuit) || 1
+        }, silenciarSonido);
+      } else {
+        aplicarEstadoAvisoAutorizarProv({ activo: false }, true);
+      }
+    }
+
+    async function consultarAvisoAutorizarProvDB(silenciarSonido = false) {
+      if (!supabaseClient || !supabaseUser) return;
+      try {
+        const { data, error } = await supabaseClient
+          .from('historial_pagos')
+          .select('id, fecha, lote, cuit, beneficiario, cbu')
+          .eq('id', ID_AVISO_AUTORIZAR_PROV)
+          .maybeSingle();
+        if (error) return;
+        aplicarAvisoDesdeFilaDB(data, silenciarSonido);
+      } catch (_) {}
+    }
+
+    function inicializarCanalAvisosEquipo() {
+      if (!supabaseClient || !supabaseUser) return;
+
+      if (!canalAvisosEquipo) {
+        try {
+          canalAvisosEquipo = supabaseClient.channel('portal_avisos_equipo_v1', {
+            config: { broadcast: { self: false } }
+          });
+
+          canalAvisosEquipo
+            .on('broadcast', { event: 'aviso_autorizar_prov' }, (msg) => {
+              const payload = (msg && msg.payload) ? msg.payload : {};
+              aplicarEstadoAvisoAutorizarProv(payload, false);
+            })
+            .on('broadcast', { event: 'solicitar_estado_aviso' }, () => {
+              if (avisoAutorizarProvState.activo && canalAvisosEquipo) {
+                canalAvisosEquipo.send({
+                  type: 'broadcast',
+                  event: 'aviso_autorizar_prov',
+                  payload: avisoAutorizarProvState
+                }).catch(() => {});
+              }
+            })
+            .subscribe((status) => {
+              if (status === 'SUBSCRIBED' && canalAvisosEquipo) {
+                canalAvisosEquipo.send({
+                  type: 'broadcast',
+                  event: 'solicitar_estado_aviso',
+                  payload: { ts: Date.now() }
+                }).catch(() => {});
+              }
+            });
+        } catch (e) {
+          console.warn('No se pudo abrir canal Realtime de avisos:', e);
+        }
+      }
+
+      if (!avisoEquipoPollingTimer) {
+        avisoEquipoPollingTimer = setInterval(() => {
+          consultarAvisoAutorizarProvDB(false);
+        }, 20000);
+      }
+    }
+
+    async function establecerAvisoAutorizarProv(activo) {
+      if (!supabaseClient || !supabaseUser) {
+        return alert('Iniciá sesión en el portal para poder enviar avisos a tus compañeros.');
+      }
+
+      const ahora = new Date();
+      const horaStr = ahora.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) + ' hs';
+      const usuarioStr = obtenerNombreCortoUsuarioActual();
+      const ts = Date.now();
+
+      const nuevoEstado = activo
+        ? { activo: true, usuario: usuarioStr, uid: String(supabaseUser.id), hora: horaStr, ts }
+        : { activo: false, usuario: '', uid: '', hora: '', ts };
+
+      aplicarEstadoAvisoAutorizarProv(nuevoEstado, true);
+
+      // 1. Enviar al instante por Realtime a todas las pestañas abiertas del equipo
+      if (canalAvisosEquipo) {
+        try {
+          await canalAvisosEquipo.send({
+            type: 'broadcast',
+            event: 'aviso_autorizar_prov',
+            payload: nuevoEstado
+          });
+        } catch (_) {}
+      }
+
+      // 2. Guardar o limpiar en base de datos para que persista si alguien abre el portal después
+      try {
+        if (activo) {
+          await supabaseClient
+            .from('historial_pagos')
+            .upsert([{
+              id: ID_AVISO_AUTORIZAR_PROV,
+              user_id: supabaseUser.id,
+              fecha: horaStr,
+              lote: 'PENDIENTE',
+              cuit: String(ts),
+              beneficiario: usuarioStr,
+              importe: '0,00',
+              cbu: String(supabaseUser.id),
+              cuenta: 'SYS',
+              updated_at: ahora.toISOString()
+            }], { onConflict: 'id' });
+        } else {
+          await supabaseClient
+            .from('historial_pagos')
+            .delete()
+            .eq('id', ID_AVISO_AUTORIZAR_PROV);
+        }
+      } catch (e) {
+        console.warn('Aviso sincronizado por canal en vivo (nota DB):', e);
+      }
+    }
+
+    async function togglePedidoAutorizacionProveedores() {
+      if (avisoAutorizarProvState.activo) {
+        await establecerAvisoAutorizarProv(false);
+      } else {
+        await establecerAvisoAutorizarProv(true);
+      }
+    }
+
+    async function ejecutarAutorizarProveedoresInterbanking() {
+      if (autorizandoProveedoresActivo) return;
+      autorizandoProveedoresActivo = true;
+
+      const btn = document.getElementById('btnAutorizarProveedoresSidebar');
+      const icono = document.getElementById('iconoBtnAutorizarProv');
+      const texto = document.getElementById('textoBtnAutorizarProv');
+
+      if (btn) btn.disabled = true;
+      if (icono) icono.textContent = '⏳';
+      if (texto) texto.textContent = 'Autorizando...';
+
+      iniciarModalProgreso('Autorizar Proveedores (Interbanking)');
+
+      try {
+        const respuesta = await fetch('http://127.0.0.1:5000/autorizar-proveedores', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        });
+
+        if (respuesta.status === 404) {
+          throw new Error('Tu bot local todavía no tiene la función de Autorizar Proveedores.\n\nAndá a ⚙️ Ajustes -> ⬆️ Actualizar Bot y probá de nuevo.');
+        }
+
+        if (!respuesta.ok) {
+          let errMsg = `Error HTTP ${respuesta.status}`;
+          try {
+            const errData = await respuesta.json();
+            errMsg = errData.detail || errData.message || errMsg;
+          } catch (_) {
+            const rawErr = await respuesta.text().catch(() => '');
+            if (rawErr) errMsg = rawErr;
+          }
+          throw new Error(errMsg);
+        }
+
+        const resultado = await respuesta.json();
+        finalizarModalProgreso(resultado.sin_pendientes ? 'Sin pendientes por autorizar' : '¡Proveedores autorizados!');
+
+        // Si había un aviso activo en el equipo, apagarlo automáticamente porque ya se atendió
+        if (avisoAutorizarProvState.activo) {
+          await establecerAvisoAutorizarProv(false);
+        }
+
+        if (resultado.sin_pendientes) {
+          alert('ℹ️ Interbanking: No hay proveedores pendientes para autorizar (No se encontraron registros).');
+        } else {
+          alert(`✅ ${resultado.message || '¡Proveedores autorizados con éxito en Interbanking!'}`);
+        }
+      } catch (err) {
+        detenerTodoElFlujo();
+        console.error(err);
+        const msg = (err && err.message) ? err.message : String(err);
+        if (!msg.toLowerCase().includes('cancelada')) {
+          if (/failed to fetch|networkerror/i.test(msg)) {
+            alert(
+              '❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\n\n' +
+              'Asegurate de tener el bot corriendo (iniciar_en_segundo_plano.bat) y actualizado desde ⚙️ Ajustes.'
+            );
+          } else {
+            alert(`❌ Error al autorizar proveedores:\n${msg}`);
+          }
+        }
+      } finally {
+        autorizandoProveedoresActivo = false;
+        if (btn) btn.disabled = false;
+        if (texto) texto.textContent = 'Autorizar Proveedores';
+        renderEstadoAvisoAutorizarProv();
       }
     }
   </script>
