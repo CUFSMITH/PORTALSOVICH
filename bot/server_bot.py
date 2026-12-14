@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.14-1"
+BOT_VERSION = "2026.12.14-3"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1961,18 +1961,17 @@ def _lanzar_reinicio_bot(delay_seg: float = 0.8):
         env["BOT_SKIP_AUTOUPDATE"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         try:
+            helper = (
+                "import time, subprocess, sys; "
+                "time.sleep(2.2); "
+                "kw = {'cwd': sys.argv[1]}; "
+                "kw['creationflags'] = 0x08000000 if sys.platform == 'win32' else 0; "
+                "subprocess.Popen([sys.executable, sys.argv[2]], **kw)"
+            )
+            kwargs = {"cwd": BASE_DIR, "env": env}
             if os.name == "nt":
-                # Espera 2s a que este proceso libere el puerto 5000 y luego levanta el nuevo
-                cmd = f'timeout /t 2 /nobreak >nul && start "" "{sys.executable}" "{ruta_script}"'
-                CREATE_NO_WINDOW = 0x08000000
-                subprocess.Popen(
-                    ["cmd", "/c", cmd],
-                    cwd=BASE_DIR,
-                    env=env,
-                    creationflags=CREATE_NO_WINDOW,
-                )
-            else:
-                subprocess.Popen([sys.executable, ruta_script], cwd=BASE_DIR, env=env)
+                kwargs["creationflags"] = 0x08000000
+            subprocess.Popen([sys.executable, "-c", helper, BASE_DIR, ruta_script], **kwargs)
         except Exception as e:
             logger.error("Error relanzando bot tras actualización: %s", e)
         finally:
