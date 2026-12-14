@@ -4109,19 +4109,36 @@
       }
     }
 
+    let autoChequeoBotRealizado = false;
+
     async function verificarVersionBotLocal() {
       const badge = document.getElementById('botVersionBadge');
-      if (!badge) return;
       try {
         const res = await fetch('http://127.0.0.1:5000/estado-bot', { method: 'GET' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         const ver = data.version ? `v${data.version}` : 'versión anterior (sin auto-update)';
-        badge.textContent = `🟢 Conectado (${ver})`;
-        badge.className = 'font-mono text-[11px] bg-green-100 text-green-900 border border-green-400 px-2 py-0.5 rounded font-bold';
+        if (badge) {
+          badge.textContent = `🟢 Conectado (${ver})`;
+          badge.className = 'font-mono text-[11px] bg-green-100 text-green-900 border border-green-400 px-2 py-0.5 rounded font-bold';
+        }
+        // Auto-chequeo silencioso una vez al abrir el portal (sin que el usuario tenga que tocar nada)
+        if (!autoChequeoBotRealizado && data.version && !data.proceso_activo) {
+          autoChequeoBotRealizado = true;
+          fetch('http://127.0.0.1:5000/actualizar-bot', { method: 'POST' })
+            .then(r => r.ok ? r.json() : null)
+            .then(upd => {
+              if (upd && upd.actualizado) {
+                setTimeout(() => verificarVersionBotLocal(), 4000);
+              }
+            })
+            .catch(() => {});
+        }
       } catch (_) {
-        badge.textContent = '🔴 Bot apagado / sin conexión';
-        badge.className = 'font-mono text-[11px] bg-red-100 text-red-900 border border-red-400 px-2 py-0.5 rounded font-bold';
+        if (badge) {
+          badge.textContent = '🔴 Bot apagado / sin conexión';
+          badge.className = 'font-mono text-[11px] bg-red-100 text-red-900 border border-red-400 px-2 py-0.5 rounded font-bold';
+        }
       }
     }
 

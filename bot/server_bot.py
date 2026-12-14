@@ -2017,7 +2017,27 @@ def _chequear_actualizacion_al_iniciar():
         logger.warning("No se pudo verificar actualización al iniciar (se usa versión local v%s): %s", BOT_VERSION, e)
 
 
+def _iniciar_autoactualizacion_periodica(intervalo_seg: int = 1800):
+    """Revisa silenciosamente cada 30 minutos si hay una versión nueva en GitHub y reinicia solo cuando está libre."""
+    def _loop():
+        while True:
+            time.sleep(intervalo_seg)
+            try:
+                if proceso_lock.locked():
+                    continue
+                res = descargar_y_validar_actualizacion()
+                if res.get("actualizado"):
+                    logger.info("Auto-actualización periódica detectó v%s. Reiniciando...", res.get("version"))
+                    _lanzar_reinicio_bot(delay_seg=0.5)
+                    return
+            except Exception as e:
+                logger.warning("Chequeo periódico de actualización omitido: %s", e)
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
 if __name__ == "__main__":
     _chequear_actualizacion_al_iniciar()
+    _iniciar_autoactualizacion_periodica(intervalo_seg=1800)
     logger.info("Iniciando servidor del bot v%s en http://127.0.0.1:5000 (headless=%s)", BOT_VERSION, BOT_HEADLESS)
     uvicorn.run(app, host="127.0.0.1", port=5000, use_colors=False)
