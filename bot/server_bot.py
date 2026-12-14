@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.14-4"
+BOT_VERSION = "2026.12.14-5"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1473,6 +1473,597 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
             raise
         except Exception as e:
             logger.error("Error en /descargar-comprobante: %s\n%s", e, traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+        finally:
+            estado_global["proceso_activo"] = False
+            estado_global["solicitando_token"] = False
+            estado_global["token_ingresado"] = None
+
+
+class LoteComprobantesRequest(BaseModel):
+    pagos: list[ComprobanteRequest]
+
+
+def _normalizar_datos_pago(datos: ComprobanteRequest) -> dict:
+    lote_limpio = re.sub(r"(?i)^\s*lote\s*", "", datos.lote or "").strip()
+    cuit_limpio = re.sub(r"\D", "", datos.cuit or "")
+    proveedor_limpio = limpiar_nombre_archivo(datos.beneficiario) or "PROVEEDOR"
+
+    partes_fecha = [p.strip() for p in re.split(r"[/ -]", datos.fecha or "") if p.strip()]
+    if len(partes_fecha) == 3:
+        d = partes_fecha[0].zfill(2)
+        m = partes_fecha[1].zfill(2)
+        y = partes_fecha[2]
+        if len(y) == 2:
+            y = f"20{y}"
+        fecha_base_str = f"{d}/{m}/{y}"
+    else:
+        fecha_base_str = (datos.fecha or "").strip()
+
+    try:
+        fecha_obj = datetime.strptime(fecha_base_str, "%d/%m/%Y")
+        fecha_desde_str = (fecha_obj - timedelta(days=4)).strftime("%d/%m/%Y")
+        fecha_hasta_str = (fecha_obj + timedelta(days=4)).strftime("%d/%m/%Y")
+    except Exception:
+        fecha_desde_str = fecha_base_str
+        fecha_hasta_str = fecha_base_str
+
+    fecha_corta = fecha_base_str[:6] + fecha_base_str[-2:] if len(fecha_base_str) == 10 else fecha_base_str
+    importe_norm = re.sub(r"[^0-9,\.]", "", (datos.importe or ""))
+    base_nombre = f"{proveedor_limpio}_{lote_limpio}" if lote_limpio else f"{proveedor_limpio}_{cuit_limpio}"
+
+    return {
+        "datos": datos,
+        "lote_limpio": lote_limpio,
+        "cuit_limpio": cuit_limpio,
+        "proveedor_limpio": proveedor_limpio,
+        "fecha_base_str": fecha_base_str,
+        "fecha_desde_str": fecha_desde_str,
+        "fecha_hasta_str": fecha_hasta_str,
+        "fecha_corta": fecha_corta,
+        "importe_norm": importe_norm,
+        "base_nombre": base_nombre,
+    }
+
+
+async def _descargar_lote_interbanking(
+    pagos_ib: list[dict],
+    procesados_prev: int,
+    total_global: int,
+    descargados: list,
+    errores: list,
+):
+    if not IB_USUARIO or not IB_PASSWORD:
+        for item in pagos_ib:
+            errores.append({
+                "beneficiario": item["proveedor_limpio"],
+                "banco": "Interbanking",
+                "error": "Faltan credenciales de Interbanking en .env",
+            })
+        return
+
+    context = None
+    async with async_playwright() as p:
+        actualizar_estado(f"Abriendo Interbanking para {len(pagos_ib)} comprobante(s)...", 12)
+        context = await p.chromium.launch_persistent_context(
+            user_data_dir=PERFIL_EDGE,
+            channel="msedge",
+            headless=BOT_HEADLESS,
+            user_agent=USER_AGENT_EDGE,
+            viewport={"width": 1366, "height": 768},
+            accept_downloads=True,
+            downloads_path=CARPETA_COMPROBANTES,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            dialog_message = ""
+
+            async def handle_dialog(dialog):
+                nonlocal dialog_message
+                dialog_message = dialog.message
+                logger.info("Dialog de Interbanking (lote): %s", dialog_message)
+                await dialog.accept()
+
+            page.on("dialog", handle_dialog)
+
+            conectado = False
+            token_ya_enviado = False
+            target = page
+            for intento in range(1, 4):
+                await verificar_cancelado()
+                actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 18 + intento * 4)
+                if "interbanking.com.ar" not in page.url:
+                    await page.goto(URL_LOGIN, timeout=60000)
+                    await asyncio.sleep(1.5)
+                token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                await verificar_cancelado()
+
+                actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 32)
+                await page.goto(URL_DESTINO_SIB1, timeout=60000)
+                await page.wait_for_load_state("domcontentloaded")
+                await asyncio.sleep(2.0)
+
+                if await page.locator("a.buttonOK").first.is_visible():
+                    token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                    continue
+
+                target = await obtener_contexto_formulario(page)
+                if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                    conectado = True
+                    break
+
+            if not conectado:
+                for item in pagos_ib:
+                    errores.append({
+                        "beneficiario": item["proveedor_limpio"],
+                        "banco": "Interbanking",
+                        "error": f"No se pudo acceder a SIB1 (URL: {page.url})",
+                    })
+                return
+
+            for idx_local, item in enumerate(pagos_ib):
+                await verificar_cancelado()
+                nro_actual = procesados_prev + idx_local + 1
+                pct = min(95, int(35 + (nro_actual / max(1, total_global)) * 58))
+                actualizar_estado(
+                    f"[{nro_actual}/{total_global}] Interbanking: {item['proveedor_limpio']}...",
+                    pct,
+                )
+                dialog_message = ""
+                try:
+                    target = await obtener_contexto_formulario(page)
+                    if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() == 0:
+                        await page.goto(URL_DESTINO_SIB1, timeout=60000)
+                        await page.wait_for_load_state("domcontentloaded")
+                        await asyncio.sleep(1.5)
+                        target = await obtener_contexto_formulario(page)
+
+                    lote_input = target.locator('input[name*="lote" i], input[name*="Lote" i]').first
+                    if not await lote_input.is_visible():
+                        lote_input = target.locator("text=Nro. de Lote:").locator("xpath=following::input[1]")
+                    await lote_input.scroll_into_view_if_needed()
+                    await lote_input.fill("")
+                    await lote_input.fill(item["lote_limpio"])
+
+                    await aplicar_fechas_en_formulario(target, item["fecha_desde_str"], item["fecha_hasta_str"])
+
+                    cuit_credito = target.locator('input[name="filtro.cuitCuentaCredito"]')
+                    await cuit_credito.scroll_into_view_if_needed()
+                    await cuit_credito.fill("")
+                    await cuit_credito.fill(item["cuit_limpio"])
+                    await asyncio.sleep(0.4)
+
+                    boton_descarga = target.locator(
+                        'a:has(img[name*="descargarComprobantes" i]), '
+                        'img[name*="descargarComprobantes" i], '
+                        'a:has-text("Descargar Comprobantes")'
+                    ).first
+                    await boton_descarga.scroll_into_view_if_needed()
+
+                    ruta_final_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
+                    inicio_descarga = time.time()
+                    try:
+                        async with page.expect_download(timeout=35000) as download_info:
+                            await boton_descarga.click(force=True)
+                        download = await download_info.value
+                        await download.save_as(ruta_final_zip)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        if dialog_message:
+                            raise Exception(f"Interbanking: {dialog_message}")
+                        await asyncio.sleep(2.5)
+                        archivos = [
+                            os.path.join(CARPETA_COMPROBANTES, f)
+                            for f in os.listdir(CARPETA_COMPROBANTES)
+                            if not f.endswith(".tmp") and not f.endswith(".crdownload")
+                        ]
+                        archivos = [p_a for p_a in archivos if os.path.isfile(p_a)]
+                        nuevos = [p_a for p_a in archivos if os.path.getmtime(p_a) >= inicio_descarga - 2]
+                        if nuevos:
+                            mas_rec = max(nuevos, key=os.path.getmtime)
+                            if mas_rec != ruta_final_zip:
+                                if os.path.exists(ruta_final_zip):
+                                    os.remove(ruta_final_zip)
+                                os.replace(mas_rec, ruta_final_zip)
+                        else:
+                            raise Exception(
+                                f"Sin archivo para Lote '{item['lote_limpio']}', CUIT '{item['cuit_limpio']}', fecha '{item['fecha_base_str']}'."
+                            )
+
+                    nombre_final, ruta_final = descomprimir_y_limpiar_zip(
+                        ruta_final_zip, CARPETA_COMPROBANTES, item["base_nombre"]
+                    )
+                    descargados.append({
+                        "beneficiario": item["proveedor_limpio"],
+                        "banco": "Interbanking",
+                        "nombre_archivo": nombre_final,
+                        "ruta_completa": ruta_final,
+                    })
+                    logger.info("[Lote IB %d/%d] Descargado OK: %s", nro_actual, total_global, nombre_final)
+                    await asyncio.sleep(0.5)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as item_err:
+                    logger.warning("[Lote IB %d/%d] Error en %s: %s", nro_actual, total_global, item["proveedor_limpio"], item_err)
+                    errores.append({
+                        "beneficiario": item["proveedor_limpio"],
+                        "banco": "Interbanking",
+                        "error": str(item_err),
+                    })
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+
+
+async def _descargar_lote_galicia(
+    pagos_gal: list[dict],
+    procesados_prev: int,
+    total_global: int,
+    descargados: list,
+    errores: list,
+):
+    if not GALICIA_USUARIO or not GALICIA_PASSWORD:
+        for item in pagos_gal:
+            errores.append({
+                "beneficiario": item["proveedor_limpio"],
+                "banco": "Galicia",
+                "error": "Faltan credenciales de Galicia en .env (GALICIA_USUARIO / GALICIA_PASSWORD)",
+            })
+        return
+
+    context = None
+    async with async_playwright() as p:
+        actualizar_estado(f"Abriendo Banco Galicia para {len(pagos_gal)} comprobante(s)...", 40)
+        try:
+            context = await p.chromium.launch_persistent_context(
+                user_data_dir=PERFIL_EDGE_GALICIA,
+                channel="msedge",
+                headless=BOT_HEADLESS,
+                user_agent=USER_AGENT_EDGE,
+                viewport={"width": 1440, "height": 1100},
+                accept_downloads=True,
+                downloads_path=CARPETA_COMPROBANTES,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+        except Exception:
+            context = await p.chromium.launch_persistent_context(
+                user_data_dir=PERFIL_EDGE_GALICIA,
+                channel="chrome",
+                headless=BOT_HEADLESS,
+                user_agent=USER_AGENT_EDGE,
+                viewport={"width": 1440, "height": 1100},
+                accept_downloads=True,
+                downloads_path=CARPETA_COMPROBANTES,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            await verificar_cancelado()
+            await page.goto(URL_GALICIA_BASE, timeout=60000)
+            await page.wait_for_load_state("domcontentloaded")
+
+            inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
+            inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
+            menu_pagos = page.get_by_test_id("handPayment").get_by_text("Pagos").first
+
+            pantalla_login = False
+            ya_logueado = False
+            inicio_espera = time.time()
+            while time.time() - inicio_espera < 25:
+                await verificar_cancelado()
+                if await inp_usuario_gal.is_visible():
+                    pantalla_login = True
+                    break
+                if await menu_pagos.is_visible():
+                    ya_logueado = True
+                    break
+                await asyncio.sleep(0.4)
+
+            if pantalla_login:
+                actualizar_estado("Iniciando sesión en Banco Galicia...", 45)
+                await inp_usuario_gal.click()
+                await inp_usuario_gal.fill(GALICIA_USUARIO)
+                await inp_clave_gal.click()
+                await inp_clave_gal.fill(GALICIA_PASSWORD)
+                await inp_clave_gal.press("Enter")
+                try:
+                    await inp_clave_gal.wait_for(state="hidden", timeout=15000)
+                except Exception:
+                    await hacer_clic_boton_ingreso(page)
+                    await asyncio.sleep(3)
+                await asyncio.sleep(1.5)
+                campo_tok_gal = await buscar_campo_token(page)
+                if campo_tok_gal is not None:
+                    await esperar_y_completar_token(page, campo_tok_gal)
+                    clic_ok = await hacer_clic_boton_ingreso(page)
+                    if not clic_ok and not isinstance(campo_tok_gal, list):
+                        await campo_tok_gal.press("Enter")
+                    await esperar_salida_pantalla_login(page, campo_tok_gal, timeout_ms=15000)
+                ya_logueado = await esperar_visible(menu_pagos, timeout_ms=25000)
+
+            if not ya_logueado and not await esperar_visible(menu_pagos, timeout_ms=10000):
+                for item in pagos_gal:
+                    errores.append({
+                        "beneficiario": item["proveedor_limpio"],
+                        "banco": "Galicia",
+                        "error": f"No se pudo iniciar sesión en Banco Galicia (URL: {page.url})",
+                    })
+                return
+
+            actualizar_estado("Galicia: abriendo Pagos Masivos → Consultar pagos...", 52)
+            try:
+                await menu_pagos.click(timeout=15000)
+                item_pm = page.locator("div").filter(has_text=re.compile(r"^Pagos masivos$")).first
+                await item_pm.wait_for(state="visible", timeout=15000)
+                await item_pm.click(timeout=15000)
+                heading_c = page.get_by_role("heading", name=re.compile(r"Consultar pagos", re.I)).first
+                await heading_c.wait_for(state="visible", timeout=15000)
+                await heading_c.click(timeout=15000)
+            except Exception:
+                await page.goto(URL_GALICIA_HISTORIAL_PAGOS, timeout=60000)
+                await page.wait_for_load_state("domcontentloaded")
+
+            target_gal = None
+            inicio_f = time.time()
+            while time.time() - inicio_f < 30:
+                await verificar_cancelado()
+                for ctx_f in [page] + list(page.frames):
+                    try:
+                        if await ctx_f.get_by_role("button", name="filterOn").first.is_visible():
+                            target_gal = ctx_f
+                            break
+                    except Exception:
+                        continue
+                if target_gal is not None:
+                    break
+                await asyncio.sleep(0.5)
+
+            if target_gal is None:
+                for item in pagos_gal:
+                    errores.append({
+                        "beneficiario": item["proveedor_limpio"],
+                        "banco": "Galicia",
+                        "error": "No se pudo cargar 'Consultar pagos' en Banco Galicia",
+                    })
+                return
+
+            try:
+                await page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                pass
+            await asyncio.sleep(1.0)
+
+            for idx_local, item in enumerate(pagos_gal):
+                await verificar_cancelado()
+                nro_actual = procesados_prev + idx_local + 1
+                pct = min(96, int(52 + ((idx_local + 1) / max(1, len(pagos_gal))) * 42))
+                actualizar_estado(
+                    f"[{nro_actual}/{total_global}] Galicia: {item['proveedor_limpio']}...",
+                    pct,
+                )
+                try:
+                    btn_aplicar = target_gal.get_by_role("button", name=re.compile(r"^Aplicar$", re.I)).first
+                    filtro_abierto = await esperar_visible(btn_aplicar, timeout_ms=500)
+                    for _ in range(5):
+                        if filtro_abierto:
+                            break
+                        bf = target_gal.get_by_role("button", name="filterOn").first
+                        await bf.wait_for(state="visible", timeout=10000)
+                        try:
+                            await bf.click(timeout=5000)
+                        except Exception:
+                            try:
+                                await bf.click(force=True, timeout=5000)
+                            except Exception:
+                                await bf.dispatch_event("click")
+                        if await esperar_visible(btn_aplicar, timeout_ms=4000):
+                            filtro_abierto = True
+                            break
+                        await asyncio.sleep(1.0)
+
+                    if not filtro_abierto:
+                        raise Exception("No se pudo abrir el panel de filtros (filterOn).")
+
+                    cuit_box = target_gal.get_by_role("textbox").nth(2)
+                    if not await esperar_visible(cuit_box, timeout_ms=4000):
+                        cuit_box = await buscar_input_por_etiqueta(target_gal, r"cuit|cuil|documento|beneficiario")
+                    if cuit_box is None:
+                        raise Exception("No se encontró el campo de CUIT en filtros de Galicia.")
+
+                    try:
+                        await cuit_box.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+                    except Exception:
+                        pass
+                    await cuit_box.fill("", force=True)
+                    await cuit_box.fill(item["cuit_limpio"], force=True)
+                    await asyncio.sleep(0.35)
+
+                    try:
+                        await btn_aplicar.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+                    except Exception:
+                        pass
+                    try:
+                        await btn_aplicar.click(timeout=5000)
+                    except Exception:
+                        try:
+                            await btn_aplicar.evaluate("el => el.click()")
+                        except Exception:
+                            await btn_aplicar.dispatch_event("click")
+
+                    try:
+                        await page.wait_for_load_state("networkidle", timeout=8000)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1.5)
+
+                    filas_con_menu = []
+                    for _ in range(8):
+                        await verificar_cancelado()
+                        filas = await target_gal.get_by_role("row").all()
+                        filas_con_menu = []
+                        for fila in filas:
+                            try:
+                                btn_m = fila.get_by_label("Button").first
+                                if await btn_m.is_visible():
+                                    txt_f = await fila.inner_text()
+                                    filas_con_menu.append((fila, btn_m, txt_f))
+                            except Exception:
+                                continue
+                        if filas_con_menu:
+                            break
+                        await asyncio.sleep(1.0)
+
+                    if not filas_con_menu:
+                        raise Exception(f"No se encontraron pagos en Galicia para CUIT '{item['cuit_limpio']}'.")
+
+                    def _puntaje(txt: str) -> int:
+                        s = 0
+                        if item["cuit_limpio"] and item["cuit_limpio"] in re.sub(r"\D", "", txt):
+                            s += 2
+                        if item["fecha_base_str"] and item["fecha_base_str"] in txt:
+                            s += 3
+                        elif item["fecha_corta"] and item["fecha_corta"] in txt:
+                            s += 2
+                        if item["importe_norm"] and item["importe_norm"] in txt:
+                            s += 4
+                        return s
+
+                    filas_con_menu.sort(key=lambda it: _puntaje(it[2]), reverse=True)
+                    _, btn_m_el, _ = filas_con_menu[0]
+                    await btn_m_el.scroll_into_view_if_needed()
+                    try:
+                        await btn_m_el.click(timeout=6000)
+                    except Exception:
+                        await btn_m_el.click(force=True, timeout=6000)
+                    await asyncio.sleep(0.4)
+
+                    item_dl = target_gal.get_by_role("menuitem", name=re.compile(r"Descargar comprobante", re.I)).first
+                    await item_dl.wait_for(state="visible", timeout=10000)
+
+                    async with page.expect_download(timeout=45000) as download_info:
+                        await item_dl.click()
+
+                    download = await download_info.value
+                    suggested = download.suggested_filename or f"{item['base_nombre']}.pdf"
+                    ext_orig = os.path.splitext(suggested)[1].lower() or ".pdf"
+
+                    if ext_orig == ".zip":
+                        ruta_tmp_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
+                        await download.save_as(ruta_tmp_zip)
+                        nombre_final, ruta_final = descomprimir_y_limpiar_zip(
+                            ruta_tmp_zip, CARPETA_COMPROBANTES, item["base_nombre"]
+                        )
+                    else:
+                        ruta_tmp = os.path.join(CARPETA_COMPROBANTES, f".tmp_{int(time.time())}_{idx_local}{ext_orig}")
+                        await download.save_as(ruta_tmp)
+                        with open(ruta_tmp, "rb") as f:
+                            contenido = f.read()
+                        try:
+                            os.remove(ruta_tmp)
+                        except Exception:
+                            pass
+                        ruta_final = os.path.abspath(
+                            escribir_archivo_seguro(CARPETA_COMPROBANTES, item["base_nombre"], ext_orig, contenido)
+                        )
+                        nombre_final = os.path.basename(ruta_final)
+
+                    descargados.append({
+                        "beneficiario": item["proveedor_limpio"],
+                        "banco": "Galicia",
+                        "nombre_archivo": nombre_final,
+                        "ruta_completa": ruta_final,
+                    })
+                    logger.info("[Lote GAL %d/%d] Descargado OK: %s", nro_actual, total_global, nombre_final)
+                    await asyncio.sleep(0.6)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as item_err:
+                    logger.warning("[Lote GAL %d/%d] Error en %s: %s", nro_actual, total_global, item["proveedor_limpio"], item_err)
+                    errores.append({
+                        "beneficiario": item["proveedor_limpio"],
+                        "banco": "Galicia",
+                        "error": str(item_err),
+                    })
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+
+
+@app.post("/descargar-comprobantes-lote")
+async def descargar_comprobantes_lote_api(body: LoteComprobantesRequest):
+    global estado_global
+
+    pagos = body.pagos or []
+    if not pagos:
+        raise HTTPException(status_code=400, detail="No se enviaron pagos para descargar.")
+
+    if proceso_lock.locked():
+        raise HTTPException(
+            status_code=409,
+            detail="Ya hay una descarga o consulta en curso. Esperá a que termine o cancelala primero.",
+        )
+
+    async with proceso_lock:
+        estado_global["cancelar_proceso"] = False
+        estado_global["proceso_activo"] = True
+        estado_global["solicitando_token"] = False
+        estado_global["token_ingresado"] = None
+
+        pagos_ib = []
+        pagos_gal = []
+        for p_req in pagos:
+            norm = _normalizar_datos_pago(p_req)
+            if es_pago_galicia(p_req):
+                pagos_gal.append(norm)
+            else:
+                pagos_ib.append(norm)
+
+        total_global = len(pagos_ib) + len(pagos_gal)
+        descargados = []
+        errores = []
+
+        actualizar_estado(
+            f"Preparando descarga múltiple ({total_global} comprobante{'s' if total_global != 1 else ''})...",
+            8,
+        )
+        logger.info(
+            "Iniciando descarga múltiple -> Total=%d (Interbanking=%d, Galicia=%d)",
+            total_global,
+            len(pagos_ib),
+            len(pagos_gal),
+        )
+
+        try:
+            if pagos_ib:
+                await _descargar_lote_interbanking(pagos_ib, 0, total_global, descargados, errores)
+            if pagos_gal:
+                await _descargar_lote_galicia(pagos_gal, len(pagos_ib), total_global, descargados, errores)
+
+            actualizar_estado(
+                f"¡Finalizado! {len(descargados)}/{total_global} comprobantes descargados.",
+                100,
+            )
+            return {
+                "ok": True,
+                "total": total_global,
+                "descargados": descargados,
+                "errores": errores,
+                "carpeta": CARPETA_COMPROBANTES,
+            }
+        except asyncio.CancelledError:
+            logger.info("Descarga múltiple cancelada por el usuario.")
+            raise HTTPException(status_code=499, detail="Descarga múltiple cancelada por el usuario.")
+        except Exception as e:
+            logger.error("Error en /descargar-comprobantes-lote: %s\n%s", e, traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
         finally:
             estado_global["proceso_activo"] = False
