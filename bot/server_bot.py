@@ -1,0 +1,2023 @@
+import os
+import re
+import sys
+import json
+import time
+import hashlib
+import asyncio
+import logging
+import traceback
+import subprocess
+import zipfile
+import ctypes
+import threading
+import urllib.request
+from datetime import datetime, timedelta
+from typing import Optional
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
+from dotenv import load_dotenv
+from playwright.async_api import async_playwright
+
+BOT_VERSION = "2026.12.14-1"
+URL_BOT_ACTUALIZACION = (
+    os.getenv(
+        "BOT_UPDATE_URL",
+        "https://raw.githubusercontent.com/CUFSMITH/PORTALSOVICH/main/bot/server_bot.py",
+    ).strip()
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+LOG_FILE = os.path.join(BASE_DIR, "bot_log.txt")
+PERFIL_EDGE = os.path.join(BASE_DIR, "perfil_edge_interbanking")
+CARPETA_COMPROBANTES = os.path.join(BASE_DIR, "comprobantes")
+SCREENSHOT_ERROR = os.path.join(BASE_DIR, "ultimo_error.png")
+SALDOS_CACHE_FILE = os.path.join(BASE_DIR, "saldos_cache.json")
+os.makedirs(CARPETA_COMPROBANTES, exist_ok=True)
+
+
+class SafeLogStream:
+    """Evita crashes cuando se ejecuta con pythonw.exe (donde stdout/stderr son None) o cp1252."""
+    def __init__(self, filepath: str):
+        self.filepath = filepath
+
+    def write(self, data: str) -> int:
+        if not data:
+            return 0
+        try:
+            with open(self.filepath, "a", encoding="utf-8", errors="replace") as f:
+                f.write(data)
+        except Exception:
+            pass
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+if sys.stdout is None:
+    sys.stdout = SafeLogStream(LOG_FILE)
+else:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+if sys.stderr is None:
+    sys.stderr = SafeLogStream(LOG_FILE)
+else:
+    try:
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[
+        logging.FileHandler(LOG_FILE, encoding="utf-8"),
+    ],
+)
+logger = logging.getLogger("bot_interbanking")
+
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+IB_CUIL = (
+    os.getenv("IB_CUIT")
+    or os.getenv("IB_CUIL")
+    or os.getenv("INTERBANKING_CUIL")
+    or os.getenv("INTERBANKING_CUIT")
+    or ""
+).strip()
+IB_USUARIO = (os.getenv("IB_USUARIO") or os.getenv("INTERBANKING_USUARIO") or "").strip()
+IB_PASSWORD = (os.getenv("IB_PASSWORD") or os.getenv("INTERBANKING_PASSWORD") or "").strip()
+
+GALICIA_USUARIO = (os.getenv("GALICIA_USUARIO") or os.getenv("BG_USUARIO") or "").strip()
+GALICIA_PASSWORD = (
+    os.getenv("GALICIA_PASSWORD")
+    or os.getenv("GALICIA_CLAVE")
+    or os.getenv("BG_PASSWORD")
+    or ""
+).strip()
+PERFIL_EDGE_GALICIA = os.path.join(BASE_DIR, "perfil_edge_galicia")
+
+TELEGRAM_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+try:
+    UMBRAL_MINIMO = float(os.getenv("UMBRAL_MINIMO", "250000") or "250000")
+except Exception:
+    UMBRAL_MINIMO = 250000.0
+
+CUENTAS_BNA = {
+    "00160740005133": {"banco": "BNA", "apodo": "5133"},
+    "00160740022944": {"banco": "BNA", "apodo": "22944"},
+    "24003560061558": {"banco": "BNA", "apodo": "61558"},
+    "00160740029492": {"banco": "BNA", "apodo": "29492"},
+}
+
+URL_LOGIN = (os.getenv("INTERBANKING_URL") or "https://web.interbanking.com.ar").strip()
+URL_DESTINO_SIB1 = (
+    "https://sib1.interbanking.com.ar/loginSso.do"
+    "?redirect=menuSelection.do%3FmenuRoot%3Dinfrep.tef"
+    "%26menuSelection%3Dinfrep%7Cinfrep.tef%7Cinfrep.tef.clientes"
+)
+URL_GALICIA_BASE = "https://empresas.bancogalicia.com.ar/"
+URL_GALICIA_LOGIN = "https://empresas.bancogalicia.com.ar/login"
+URL_GALICIA_HISTORIAL_PAGOS = "https://empresas.bancogalicia.com.ar/pagos/pagos-masivos/historial-pagos/pagos"
+URL_GALICIA_CUENTAS = "https://empresas.bancogalicia.com.ar/cuentas"
+
+# Podés poner BOT_HEADLESS=false en .env si querés ver la ventana de Edge mientras trabaja
+BOT_HEADLESS = os.getenv("BOT_HEADLESS", "true").strip().lower() not in ("false", "0", "no")
+
+USER_AGENT_EDGE = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+)
+
+app = FastAPI()
+
+
+@app.middleware("http")
+async def cors_and_private_network_middleware(request: Request, call_next):
+    """
+    Agrega CORS y Access-Control-Allow-Private-Network: true en TODAS las respuestas
+    (incluidos preflights OPTIONS y errores 500), indispensable para que Chrome/Edge
+    permitan llamadas desde https://cufsmith.github.io hacia http://127.0.0.1:5000.
+    """
+    origin = request.headers.get("origin") or "*"
+    if request.method == "OPTIONS":
+        response = Response(status_code=200)
+    else:
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            logger.error("Error no controlado en %s: %s\n%s", request.url.path, exc, traceback.format_exc())
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": f"Error interno del bot: {str(exc)}"},
+            )
+
+    response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Vary"] = "Origin"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = request.headers.get(
+        "access-control-request-headers", "Content-Type, Authorization"
+    )
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    if origin != "*":
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+    return response
+
+
+estado_global = {
+    "solicitando_token": False,
+    "token_ingresado": None,
+    "cancelar_proceso": False,
+    "proceso_activo": False,
+    "estado_texto": "Listo",
+    "progreso": 0,
+}
+
+proceso_lock = asyncio.Lock()
+
+
+def actualizar_estado(texto: str, progreso: Optional[int] = None) -> None:
+    estado_global["estado_texto"] = texto
+    if progreso is not None:
+        estado_global["progreso"] = progreso
+    logger.info("[%s%%] %s", estado_global["progreso"], texto)
+
+
+class ComprobanteRequest(BaseModel):
+    lote: str
+    fecha: str
+    cuit: str
+    beneficiario: str = ""
+    cuenta: str = ""
+    importe: str = ""
+    banco: str = ""
+
+
+class TokenSubmitRequest(BaseModel):
+    token: str
+
+
+def limpiar_nombre_archivo(texto: str) -> str:
+    limpio = re.sub(r'[\\/*?:"<>|]', "", texto or "")
+    return re.sub(r"\s+", " ", limpio).strip()
+
+
+def _traer_explorador_al_frente_win(nombre_carpeta: str) -> None:
+    """Busca la ventana del Explorador de Windows abierta para la carpeta y la trae al primer plano."""
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        SW_RESTORE = 9
+        SW_SHOW = 5
+        HWND_TOPMOST = -1
+        HWND_NOTOPMOST = -2
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_SHOWWINDOW = 0x0040
+        objetivo = (nombre_carpeta or "comprobantes").lower()
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def buscar_hwnd():
+            encontrado = []
+
+            def cb(hwnd, _lparam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                cls_buf = ctypes.create_unicode_buffer(128)
+                user32.GetClassNameW(hwnd, cls_buf, 128)
+                if cls_buf.value != "CabinetWClass":
+                    return True
+                title_buf = ctypes.create_unicode_buffer(512)
+                user32.GetWindowTextW(hwnd, title_buf, 512)
+                if objetivo in title_buf.value.lower():
+                    encontrado.append(hwnd)
+                    return False
+                return True
+
+            user32.EnumWindows(WNDENUMPROC(cb), 0)
+            return encontrado[0] if encontrado else None
+
+        hwnd = None
+        for _ in range(12):
+            time.sleep(0.2)
+            hwnd = buscar_hwnd()
+            if hwnd:
+                break
+
+        if not hwnd:
+            return
+
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        else:
+            user32.ShowWindow(hwnd, SW_SHOW)
+
+        # Traer al frente de manera emergente incluso si el foco está en el navegador
+        user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    except Exception as e:
+        logger.debug("No se pudo enfocar el Explorador: %s", e)
+
+
+def abrir_ubicacion_archivo(ruta_archivo: str) -> None:
+    ruta_norm = os.path.normpath(os.path.abspath(ruta_archivo)) if ruta_archivo else CARPETA_COMPROBANTES
+    carpeta_objetivo = (
+        os.path.dirname(ruta_norm)
+        if os.path.isfile(ruta_norm)
+        else (ruta_norm if os.path.isdir(ruta_norm) else CARPETA_COMPROBANTES)
+    )
+    if not os.path.exists(carpeta_objetivo):
+        carpeta_objetivo = CARPETA_COMPROBANTES
+
+    if sys.platform == "win32":
+        try:
+            # Permite que explorer.exe tome foco en primer plano
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
+
+        if os.path.isfile(ruta_norm):
+            # IMPORTANTE: pasar como string (no lista) para que Windows reciba /select,"ruta"
+            # y no "/select,ruta" (lo cual hace que Explorer ignore la ruta y abra Documentos).
+            subprocess.Popen(f'explorer.exe /select,"{ruta_norm}"')
+        else:
+            subprocess.Popen(f'explorer.exe "{carpeta_objetivo}"')
+
+        nombre_carpeta = os.path.basename(carpeta_objetivo) or "comprobantes"
+        threading.Thread(
+            target=_traer_explorador_al_frente_win,
+            args=(nombre_carpeta,),
+            daemon=True,
+        ).start()
+    elif sys.platform == "darwin":
+        if os.path.isfile(ruta_norm):
+            subprocess.Popen(["open", "-R", ruta_norm])
+        else:
+            subprocess.Popen(["open", carpeta_objetivo])
+    else:
+        subprocess.Popen(["xdg-open", carpeta_objetivo])
+
+
+def escribir_archivo_seguro(carpeta_destino: str, nombre_base: str, ext: str, contenido: bytes) -> str:
+    """Escribe el archivo en carpeta_destino; si está bloqueado en Windows, crea sufijo _2, _3, etc."""
+    candidato = os.path.join(carpeta_destino, f"{nombre_base}{ext}")
+    try:
+        with open(candidato, "wb") as f:
+            f.write(contenido)
+        return candidato
+    except PermissionError:
+        for i in range(2, 100):
+            alt = os.path.join(carpeta_destino, f"{nombre_base}_{i}{ext}")
+            try:
+                with open(alt, "wb") as f:
+                    f.write(contenido)
+                return alt
+            except PermissionError:
+                continue
+        raise
+
+
+def descomprimir_y_limpiar_zip(ruta_zip: str, carpeta_destino: str, base_nombre: str):
+    """
+    Si ruta_zip es un ZIP válido, extrae su contenido directo en carpeta_destino
+    y elimina el archivo .zip original. Devuelve (nombre_mostrar, ruta_archivo_principal).
+    """
+    if not os.path.exists(ruta_zip):
+        raise Exception("No se encontró el archivo descargado para descomprimir.")
+
+    if zipfile.is_zipfile(ruta_zip):
+        archivos_extraidos = []
+        with zipfile.ZipFile(ruta_zip, "r") as zf:
+            entradas = [
+                info
+                for info in zf.infolist()
+                if not info.is_dir()
+                and not info.filename.startswith("__MACOSX/")
+                and os.path.basename(info.filename)
+            ]
+
+            if not entradas:
+                raise Exception("El archivo ZIP descargado desde Interbanking estaba vacío.")
+
+            if len(entradas) == 1:
+                info = entradas[0]
+                ext = os.path.splitext(info.filename)[1] or ".pdf"
+                contenido = zf.read(info.filename)
+                ruta_salida = escribir_archivo_seguro(carpeta_destino, base_nombre, ext, contenido)
+                archivos_extraidos.append(ruta_salida)
+            else:
+                usados = set()
+                for idx, info in enumerate(entradas, start=1):
+                    orig = limpiar_nombre_archivo(os.path.basename(info.filename))
+                    stem, ext = os.path.splitext(orig)
+                    ext = ext or ".pdf"
+                    nombre_stem = f"{base_nombre}_{stem}" if stem else f"{base_nombre}_{idx}"
+                    if nombre_stem.lower() in usados:
+                        nombre_stem = f"{nombre_stem}_{idx}"
+                    usados.add(nombre_stem.lower())
+                    contenido = zf.read(info.filename)
+                    ruta_salida = escribir_archivo_seguro(carpeta_destino, nombre_stem, ext, contenido)
+                    archivos_extraidos.append(ruta_salida)
+
+        try:
+            os.remove(ruta_zip)
+            logger.info("ZIP temporal eliminado: %s", ruta_zip)
+        except Exception as rm_err:
+            logger.warning("No se pudo eliminar el ZIP %s: %s", ruta_zip, rm_err)
+
+        ruta_principal = archivos_extraidos[0]
+        if len(archivos_extraidos) == 1:
+            nombre_mostrar = os.path.basename(ruta_principal)
+        else:
+            nombre_mostrar = f"{len(archivos_extraidos)} comprobantes ({os.path.basename(ruta_principal)})"
+        return nombre_mostrar, os.path.abspath(ruta_principal)
+
+    try:
+        with open(ruta_zip, "rb") as f:
+            cabecera = f.read(4)
+        if cabecera == b"%PDF":
+            ruta_pdf = os.path.join(carpeta_destino, f"{base_nombre}.pdf")
+            if os.path.exists(ruta_pdf):
+                os.remove(ruta_pdf)
+            os.replace(ruta_zip, ruta_pdf)
+            return os.path.basename(ruta_pdf), os.path.abspath(ruta_pdf)
+    except Exception:
+        pass
+
+    return os.path.basename(ruta_zip), os.path.abspath(ruta_zip)
+
+
+async def verificar_cancelado() -> None:
+    if estado_global["cancelar_proceso"]:
+        raise asyncio.CancelledError("Operación cancelada por el usuario")
+
+
+EDITABLE_INPUT_SELECTOR = (
+    'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])'
+    ':not([type="submit"]):not([type="button"]):visible'
+)
+
+
+async def buscar_input_por_etiqueta(page, patron_regex: str):
+    """Busca el input visible asociado a una etiqueta corta (evitando el panel lateral informativo)."""
+    try:
+        candidatos = await page.locator("label, p, span, div, h1, h2, h3, h4").filter(
+            has_text=re.compile(patron_regex, re.I)
+        ).all()
+        for el in candidatos:
+            try:
+                if not await el.is_visible(timeout=150):
+                    continue
+                txt = re.sub(r"\s+", " ", (await el.inner_text())).strip()
+                if not txt or len(txt) > 45:
+                    continue
+                # Si la etiqueta contiene exactamente 1 input adentro
+                hijos = el.locator(EDITABLE_INPUT_SELECTOR)
+                if await hijos.count() == 1:
+                    inp = hijos.first
+                    if await inp.is_visible(timeout=150):
+                        return inp
+                # Si la etiqueta es solo texto (sin inputs adentro), tomar el input inmediatamente siguiente
+                if await el.locator("input").count() == 0:
+                    inp = el.locator(
+                        "xpath=following::input[not(@type='hidden') and not(@type='checkbox') "
+                        "and not(@type='radio') and not(@type='submit') and not(@type='button')][1]"
+                    )
+                    if await inp.is_visible(timeout=200):
+                        return inp
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+async def esta_en_pantalla_login_credenciales(page) -> bool:
+    """Devuelve True si todavía se ve la pantalla de CUIL + Usuario + Clave."""
+    try:
+        tiene_cuil = await buscar_input_por_etiqueta(page, r"^(cuil|cuit)$") is not None
+        tiene_clave = await buscar_input_por_etiqueta(page, r"^(clave|contraseña)$") is not None
+        return tiene_cuil and tiene_clave
+    except Exception:
+        return False
+
+
+async def buscar_campo_token(page):
+    """
+    Detecta el campo real de Token (1 input o 6 casilleros OTP).
+    NUNCA confunde Usuario o Clave (que en Interbanking también son type='password') con el Token.
+    """
+    # 1. Selectores explícitos de Token / OTP
+    selectores_token = [
+        'input[placeholder*="token" i]',
+        'input[placeholder*="código" i]',
+        'input[placeholder*="codigo" i]',
+        'input[name*="token" i]',
+        'input[id*="token" i]',
+        'input[id*="otp" i]',
+        'input[name*="otp" i]',
+        'input[autocomplete="one-time-code"]',
+    ]
+
+    for sel in selectores_token:
+        loc = page.locator(sel).first
+        try:
+            if await loc.is_visible(timeout=300):
+                return loc
+        except Exception:
+            continue
+
+    # 2. Etiqueta corta de Token / Clave dinámica / Código de seguridad
+    inp_etiqueta = await buscar_input_por_etiqueta(
+        page, r"\btoken\b|clave dinámica|código de seguridad|código otp|ingresá.*token|ingresá.*código"
+    )
+    if inp_etiqueta is not None:
+        return inp_etiqueta
+
+    # 3. Si NO estamos en la pantalla de CUIL+Usuario+Clave, chequear casilleros OTP o input único de Token
+    if not await esta_en_pantalla_login_credenciales(page):
+        try:
+            otp_boxes = await page.locator('input[maxlength="1"]:visible').all()
+            if len(otp_boxes) >= 6:
+                return otp_boxes[:6]
+        except Exception:
+            pass
+
+        try:
+            visibles = await page.locator(EDITABLE_INPUT_SELECTOR).all()
+            if len(visibles) == 1:
+                # Verificar en texto principal que realmente sea una pantalla de token/verificación
+                cuerpo = (await page.locator("body").inner_text()).lower()
+                if any(k in cuerpo for k in ("token", "soft token", "hard token", "clave dinámica", "otp")):
+                    return visibles[0]
+        except Exception:
+            pass
+
+    return None
+
+
+async def esperar_y_completar_token(page, campo_token) -> None:
+    global estado_global
+    es_lista_cajas = isinstance(campo_token, list)
+
+    if es_lista_cajas:
+        logger.info("Campo Token detectado -> %d casilleros OTP individuales.", len(campo_token))
+    else:
+        try:
+            t_name = await campo_token.get_attribute("name") or ""
+            t_id = await campo_token.get_attribute("id") or ""
+            t_ph = await campo_token.get_attribute("placeholder") or ""
+            t_type = await campo_token.get_attribute("type") or ""
+            logger.info("Campo Token detectado -> name='%s', id='%s', placeholder='%s', type='%s'", t_name, t_id, t_ph, t_type)
+        except Exception:
+            pass
+
+    actualizar_estado("Interbanking solicita Token de 6 dígitos...", 45)
+    estado_global["token_ingresado"] = None
+    estado_global["solicitando_token"] = True
+
+    tiempo_inicio = time.time()
+    while time.time() - tiempo_inicio < 120:
+        await verificar_cancelado()
+        if estado_global["token_ingresado"]:
+            break
+        await asyncio.sleep(0.2)
+
+    if not estado_global["token_ingresado"]:
+        estado_global["solicitando_token"] = False
+        raise Exception("Tiempo de espera agotado para ingresar el Token de Interbanking (120s).")
+
+    token_limpio = str(estado_global["token_ingresado"]).strip()
+    estado_global["solicitando_token"] = False
+    estado_global["token_ingresado"] = None
+
+    actualizar_estado("Cargando Token en Interbanking...", 55)
+    if es_lista_cajas:
+        for idx, digito in enumerate(token_limpio[: len(campo_token)]):
+            caja = campo_token[idx]
+            await caja.click()
+            await caja.fill(digito)
+            await asyncio.sleep(0.05)
+    else:
+        await campo_token.scroll_into_view_if_needed()
+        await campo_token.click()
+        await campo_token.fill("")
+        await campo_token.press_sequentially(token_limpio, delay=40)
+        await asyncio.sleep(0.3)
+
+        try:
+            if not await campo_token.input_value():
+                await campo_token.fill(token_limpio)
+        except Exception:
+            pass
+    await asyncio.sleep(0.4)
+
+
+async def hacer_clic_boton_ingreso(page) -> bool:
+    for nombre in ("Continuar", "Ingresar", "Confirmar", "Aceptar", "Validar"):
+        try:
+            btn = page.get_by_role("button", name=re.compile(nombre, re.I)).first
+            if await btn.is_visible(timeout=1000):
+                await btn.click()
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def esperar_salida_pantalla_login(page, elemento_referencia, timeout_ms: int = 15000) -> None:
+    """Espera a que desaparezca el formulario de login/token antes de saltar a SIB1."""
+    ref = elemento_referencia[0] if isinstance(elemento_referencia, list) else elemento_referencia
+    url_inicial = page.url
+    try:
+        await ref.wait_for(state="hidden", timeout=timeout_ms)
+        await asyncio.sleep(1.5)
+        return
+    except Exception:
+        pass
+    if page.url != url_inicial:
+        await asyncio.sleep(1.5)
+    else:
+        await asyncio.sleep(2.0)
+
+
+async def manejar_pantalla_seguridad_o_login(page, token_ya_enviado: bool = False) -> bool:
+    global estado_global
+    await verificar_cancelado()
+
+    # 1. Pantalla intermedia "Por razones de seguridad / Ingresar Nuevamente"
+    try:
+        btn_reingreso = page.locator("a.buttonOK").first
+        if await btn_reingreso.is_visible(timeout=1800):
+            actualizar_estado("Reingresando sesión de seguridad...", 20)
+            await btn_reingreso.click()
+            await asyncio.sleep(2.5)
+    except Exception:
+        pass
+
+    token_enviado_ahora = False
+
+    # 2. Paso 1 del Login: CUIL + Usuario + Clave (ojo: en Interbanking Usuario y Clave son ambos type="password")
+    try:
+        inp_cuil = await buscar_input_por_etiqueta(page, r"^(cuil|cuit)$")
+        inp_usuario = await buscar_input_por_etiqueta(page, r"^usuario$")
+        inp_clave = await buscar_input_por_etiqueta(page, r"^(clave|contraseña)$")
+
+        # Respaldo posicional si la pantalla tiene los 3 inputs visibles sin etiquetas detectadas
+        if inp_cuil is None and inp_usuario is None and inp_clave is None:
+            boton_continuar_tmp = page.get_by_role("button", name=re.compile(r"Continuar|Ingresar", re.I)).first
+            if await boton_continuar_tmp.is_visible(timeout=1500):
+                visibles = await page.locator(EDITABLE_INPUT_SELECTOR).all()
+                if len(visibles) == 3 and await buscar_campo_token(page) is None:
+                    inp_cuil, inp_usuario, inp_clave = visibles[0], visibles[1], visibles[2]
+
+        if inp_cuil is not None or inp_usuario is not None or inp_clave is not None:
+            actualizar_estado("Completando CUIL, Usuario y Clave en Interbanking...", 30)
+            logger.info(
+                "Formulario credenciales detectado -> cuil=%s, usuario=%s, clave=%s",
+                inp_cuil is not None,
+                inp_usuario is not None,
+                inp_clave is not None,
+            )
+
+            if inp_cuil is not None and IB_CUIL:
+                await inp_cuil.click()
+                await inp_cuil.fill(IB_CUIL)
+            if inp_usuario is not None and IB_USUARIO:
+                await inp_usuario.click()
+                await inp_usuario.fill(IB_USUARIO)
+            if inp_clave is not None and IB_PASSWORD:
+                await inp_clave.click()
+                await inp_clave.fill(IB_PASSWORD)
+
+            await asyncio.sleep(0.5)
+
+            # Si por algún motivo hubiera un campo Token ya visible en esta misma pantalla
+            token_misma_pantalla = await buscar_campo_token(page)
+            if token_misma_pantalla is not None:
+                if token_ya_enviado:
+                    try:
+                        await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                    except Exception:
+                        pass
+                    raise Exception(
+                        "Interbanking volvió a pedir el Token después de haberlo enviado. "
+                        "Verificá si el código era correcto o revisá ultimo_error.png."
+                    )
+                await esperar_y_completar_token(page, token_misma_pantalla)
+                token_enviado_ahora = True
+
+            clic_ok = await hacer_clic_boton_ingreso(page)
+            if not clic_ok and inp_clave is not None:
+                await inp_clave.press("Enter")
+
+            ref_espera = token_misma_pantalla if token_enviado_ahora else (inp_clave or inp_usuario or inp_cuil)
+            actualizar_estado("Enviando credenciales a Interbanking...", 40)
+            await esperar_salida_pantalla_login(page, ref_espera, timeout_ms=12000)
+
+            if token_enviado_ahora:
+                return True
+
+        # 3. Paso 2 del Login: pantalla de Token (después de Continuar, o si cayó directo ahí)
+        campo_token_post = await buscar_campo_token(page)
+        if campo_token_post is not None:
+            if token_ya_enviado:
+                try:
+                    await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                except Exception:
+                    pass
+                raise Exception(
+                    "Interbanking volvió a pedir el Token después de haberlo enviado. "
+                    "Verificá si el código era correcto o revisá ultimo_error.png."
+                )
+            await esperar_y_completar_token(page, campo_token_post)
+            token_enviado_ahora = True
+            clic_ok = await hacer_clic_boton_ingreso(page)
+            if not clic_ok and not isinstance(campo_token_post, list):
+                await campo_token_post.press("Enter")
+            actualizar_estado("Validando Token en Interbanking...", 58)
+            await esperar_salida_pantalla_login(page, campo_token_post, timeout_ms=15000)
+
+        return token_ya_enviado or token_enviado_ahora
+
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        estado_global["solicitando_token"] = False
+        logger.warning("Nota durante pantalla de login: %s", e)
+        raise
+
+
+async def obtener_contexto_formulario(page):
+    await page.wait_for_load_state("domcontentloaded")
+    await asyncio.sleep(1.2)
+    if await page.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+        return page
+    for frame in page.frames:
+        try:
+            if await frame.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                return frame
+        except Exception:
+            continue
+    return page
+
+
+async def aplicar_fechas_en_formulario(target, fecha_desde: str, fecha_hasta: str) -> int:
+    """Aplica Fecha Desde y Hasta combinando detección por calendario y por nombres de campos."""
+    return await target.evaluate(
+        """
+        ({ desde, hasta }) => {
+            let modificados = 0;
+
+            function setSelect(sel, valor) {
+                if (!sel) return false;
+                let existe = false;
+                for (let opt of sel.options) {
+                    if (opt.text.trim() === valor || opt.value.trim() === valor) {
+                        sel.value = opt.value;
+                        existe = true;
+                        break;
+                    }
+                }
+                if (!existe) {
+                    const opt = new Option(valor, valor, true, true);
+                    sel.add(opt);
+                    sel.value = valor;
+                }
+                sel.dispatchEvent(new Event('input', { bubbles: true }));
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+
+                let celda = sel.closest('td') || sel.parentElement;
+                if (celda) {
+                    celda.querySelectorAll('input').forEach(inp => {
+                        inp.value = valor;
+                        inp.dispatchEvent(new Event('input', { bubbles: true }));
+                        inp.dispatchEvent(new Event('change', { bubbles: true }));
+                    });
+                }
+                modificados++;
+                return true;
+            }
+
+            // 1. Estrategia por íconos de calendario
+            const calImgs = Array.from(document.querySelectorAll('img')).filter(img => {
+                const s = (img.src || '').toLowerCase();
+                const a = (img.alt || '').toLowerCase();
+                return s.includes('cal') || a.includes('cal');
+            });
+
+            if (calImgs.length >= 2) {
+                const buscarSelect = (img) => {
+                    let td = img.closest('td');
+                    let sel = td ? td.querySelector('select') : null;
+                    if (!sel && td && td.previousElementSibling) {
+                        sel = td.previousElementSibling.querySelector('select');
+                    }
+                    return sel;
+                };
+                const selDesde = buscarSelect(calImgs[0]);
+                const selHasta = buscarSelect(calImgs[1]);
+                if (selDesde) setSelect(selDesde, desde);
+                if (selHasta) setSelect(selHasta, hasta);
+            }
+
+            // 2. Respaldo por selects/inputs de fecha por nombre o texto de fila
+            if (modificados === 0) {
+                const selects = Array.from(document.querySelectorAll('select')).filter(s => {
+                    const parentText = (s.closest('tr') || s.closest('div') || document.body).innerText || '';
+                    return parentText.includes('Fecha Solicitud') || (s.name && s.name.toLowerCase().includes('fecha'));
+                });
+                selects.forEach((sel, idx) => {
+                    const n = (sel.name || sel.id || '').toLowerCase();
+                    if (n.includes('desde')) setSelect(sel, desde);
+                    else if (n.includes('hasta')) setSelect(sel, hasta);
+                    else setSelect(sel, idx === 0 ? desde : hasta);
+                });
+
+                const inputsFecha = Array.from(document.querySelectorAll('input')).filter(inp => {
+                    const name = (inp.name || '').toLowerCase();
+                    const id = (inp.id || '').toLowerCase();
+                    return (
+                        name.includes('fechasolicitud') || name.includes('fecdesde') || name.includes('fechasta') ||
+                        id.includes('fechasolicitud') || id.includes('fecdesde') || id.includes('fechasta')
+                    );
+                });
+                inputsFecha.forEach((inp, idx) => {
+                    const n = ((inp.name || '') + ' ' + (inp.id || '')).toLowerCase();
+                    const val = n.includes('desde') ? desde : (n.includes('hasta') ? hasta : (idx === 0 ? desde : hasta));
+                    inp.value = val;
+                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                    inp.dispatchEvent(new Event('change', { bubbles: true }));
+                    modificados++;
+                });
+            }
+
+            return modificados;
+        }
+        """,
+        {"desde": fecha_desde, "hasta": fecha_hasta},
+    )
+
+
+@app.get("/estado-bot")
+def obtener_estado_bot():
+    return {
+        "ok": True,
+        "version": BOT_VERSION,
+        "solicitando_token": estado_global["solicitando_token"],
+        "proceso_activo": estado_global["proceso_activo"],
+        "estado_texto": estado_global["estado_texto"],
+        "progreso": estado_global["progreso"],
+    }
+
+
+@app.post("/enviar-token")
+def enviar_token(body: TokenSubmitRequest):
+    if not estado_global["solicitando_token"]:
+        return {"success": False, "message": "No se está solicitando token en este momento."}
+    estado_global["token_ingresado"] = body.token.strip()
+    estado_global["solicitando_token"] = False
+    estado_global["estado_texto"] = "Token recibido. Ingresando a Interbanking..."
+    return {"success": True}
+
+
+@app.post("/cancelar-proceso")
+def cancelar_proceso_api():
+    global estado_global
+    estado_global["cancelar_proceso"] = True
+    estado_global["solicitando_token"] = False
+    estado_global["token_ingresado"] = None
+    estado_global["estado_texto"] = "Cancelando proceso..."
+    return {"success": True, "message": "Cancelación solicitada"}
+
+
+def es_pago_galicia(datos: ComprobanteRequest) -> bool:
+    if (datos.banco or "").strip().lower() == "galicia":
+        return True
+    cta = (datos.cuenta or "").strip().upper()
+    lote = (datos.lote or "").strip().upper()
+    return cta == "288" or cta.startswith("133") or "GALICIA" in cta or "GALICIA" in lote
+
+
+async def esperar_visible(locator, timeout_ms: int = 5000) -> bool:
+    """Espera activamente hasta timeout_ms a que el locator sea visible (is_visible() no espera en Playwright)."""
+    try:
+        await locator.wait_for(state="visible", timeout=timeout_ms)
+        return True
+    except Exception:
+        return False
+
+
+async def descargar_comprobante_galicia(
+    datos: ComprobanteRequest,
+    lote_limpio: str,
+    cuit_limpio: str,
+    proveedor_limpio: str,
+    fecha_base_str: str,
+):
+    if not GALICIA_USUARIO or not GALICIA_PASSWORD:
+        raise HTTPException(
+            status_code=500,
+            detail="Faltan credenciales de Galicia en el archivo .env (GALICIA_USUARIO / GALICIA_PASSWORD).",
+        )
+
+    base_nombre = f"{proveedor_limpio}_{lote_limpio}" if lote_limpio else f"{proveedor_limpio}_{cuit_limpio}"
+    importe_norm = re.sub(r"[^0-9,\.]", "", (datos.importe or ""))
+    fecha_corta = fecha_base_str[:6] + fecha_base_str[-2:] if len(fecha_base_str) == 10 else fecha_base_str
+
+    logger.info(
+        "Iniciando descarga GALICIA -> Lote='%s' | Fecha='%s' | CUIT='%s' | Beneficiario='%s' | Importe='%s'",
+        lote_limpio,
+        fecha_base_str,
+        cuit_limpio,
+        proveedor_limpio,
+        importe_norm,
+    )
+
+    context = None
+    try:
+        actualizar_estado("Iniciando navegador para Banco Galicia...", 15)
+        async with async_playwright() as p:
+            try:
+                context = await p.chromium.launch_persistent_context(
+                    user_data_dir=PERFIL_EDGE_GALICIA,
+                    channel="msedge",
+                    headless=BOT_HEADLESS,
+                    user_agent=USER_AGENT_EDGE,
+                    viewport={"width": 1440, "height": 1100},
+                    accept_downloads=True,
+                    downloads_path=CARPETA_COMPROBANTES,
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+            except Exception as launch_err:
+                logger.warning("No se pudo abrir Edge para Galicia (%s), probando Chrome...", launch_err)
+                context = await p.chromium.launch_persistent_context(
+                    user_data_dir=PERFIL_EDGE_GALICIA,
+                    channel="chrome",
+                    headless=BOT_HEADLESS,
+                    user_agent=USER_AGENT_EDGE,
+                    viewport={"width": 1440, "height": 1100},
+                    accept_downloads=True,
+                    downloads_path=CARPETA_COMPROBANTES,
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+
+            try:
+                page = context.pages[0] if context.pages else await context.new_page()
+
+                await verificar_cancelado()
+                actualizar_estado("Conectando con Banco Galicia Empresas...", 25)
+                # Entrar siempre por la portada de Galicia (evita pantalla gris en blanco del micro-frontend)
+                await page.goto(URL_GALICIA_BASE, timeout=60000)
+                await page.wait_for_load_state("domcontentloaded")
+
+                inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
+                inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
+                menu_pagos = page.get_by_test_id("handPayment").get_by_text("Pagos").first
+
+                # Esperar a que cargue o bien el login o bien el menú principal (hasta 25s)
+                pantalla_login = False
+                ya_logueado = False
+                inicio_espera = time.time()
+                while time.time() - inicio_espera < 25:
+                    await verificar_cancelado()
+                    if await inp_usuario_gal.is_visible():
+                        pantalla_login = True
+                        break
+                    if await menu_pagos.is_visible():
+                        ya_logueado = True
+                        break
+                    await asyncio.sleep(0.4)
+
+                # 1. Login en Galicia Empresas si mostró Usuario + Clave
+                if pantalla_login:
+                    actualizar_estado("Iniciando sesión en Banco Galicia...", 35)
+                    await inp_usuario_gal.click()
+                    await inp_usuario_gal.fill(GALICIA_USUARIO)
+                    await inp_clave_gal.click()
+                    await inp_clave_gal.fill(GALICIA_PASSWORD)
+                    await inp_clave_gal.press("Enter")
+
+                    actualizar_estado("Validando acceso en Banco Galicia...", 45)
+                    try:
+                        await inp_clave_gal.wait_for(state="hidden", timeout=15000)
+                    except Exception:
+                        await hacer_clic_boton_ingreso(page)
+                        await asyncio.sleep(3)
+
+                    await asyncio.sleep(1.5)
+
+                    # Por si Galicia llegara a pedir Token
+                    campo_tok_gal = await buscar_campo_token(page)
+                    if campo_tok_gal is not None:
+                        await esperar_y_completar_token(page, campo_tok_gal)
+                        clic_ok = await hacer_clic_boton_ingreso(page)
+                        if not clic_ok and not isinstance(campo_tok_gal, list):
+                            await campo_tok_gal.press("Enter")
+                        await esperar_salida_pantalla_login(page, campo_tok_gal, timeout_ms=15000)
+
+                    ya_logueado = await esperar_visible(menu_pagos, timeout_ms=25000)
+
+                if not ya_logueado and not await esperar_visible(menu_pagos, timeout_ms=10000):
+                    try:
+                        await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                    except Exception:
+                        pass
+                    raise Exception(
+                        f"No se pudo completar el inicio de sesión en Banco Galicia. "
+                        f"URL actual: {page.url}. Revisá ultimo_error.png y bot_log.txt."
+                    )
+
+                await verificar_cancelado()
+                actualizar_estado("Accediendo a Pagos Masivos → Consultar pagos...", 60)
+
+                # 2. Navegar igual que el usuario: Pagos → Pagos masivos → Consultar pagos
+                try:
+                    await menu_pagos.click(timeout=15000)
+                    item_pagos_masivos = page.locator("div").filter(has_text=re.compile(r"^Pagos masivos$")).first
+                    await item_pagos_masivos.wait_for(state="visible", timeout=15000)
+                    await item_pagos_masivos.click(timeout=15000)
+
+                    heading_consultar = page.get_by_role("heading", name=re.compile(r"Consultar pagos", re.I)).first
+                    await heading_consultar.wait_for(state="visible", timeout=15000)
+                    await heading_consultar.click(timeout=15000)
+                except Exception as nav_err:
+                    logger.warning("Navegación por menú Galicia falló (%s). Probando URL directa...", nav_err)
+                    await page.goto(URL_GALICIA_HISTORIAL_PAGOS, timeout=60000)
+                    await page.wait_for_load_state("domcontentloaded")
+
+                # Esperar activamente hasta 30s a que aparezca el botón filterOn (en page o en algún iframe)
+                target_gal = None
+                inicio_filtro = time.time()
+                while time.time() - inicio_filtro < 30:
+                    await verificar_cancelado()
+                    for ctx_frame in [page] + list(page.frames):
+                        try:
+                            cand = ctx_frame.get_by_role("button", name="filterOn").first
+                            if await cand.is_visible():
+                                target_gal = ctx_frame
+                                break
+                        except Exception:
+                            continue
+                    if target_gal is not None:
+                        break
+                    await asyncio.sleep(0.5)
+
+                if target_gal is None:
+                    logger.error(
+                        "No apareció filterOn en Galicia tras 30s. URL=%s | Frames=%d",
+                        page.url,
+                        len(page.frames),
+                    )
+                    try:
+                        await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                    except Exception:
+                        pass
+                    raise Exception(
+                        f"No se pudo cargar 'Consultar pagos' en Banco Galicia (botón de filtros no apareció). "
+                        f"URL actual: {page.url}. Revisá ultimo_error.png y bot_log.txt."
+                    )
+
+                await verificar_cancelado()
+                actualizar_estado(f"Filtrando por CUIT {cuit_limpio} en Galicia...", 72)
+
+                # Esperar a que termine la carga inicial de React para evitar 'detached from the DOM'
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=8000)
+                except Exception:
+                    pass
+                await asyncio.sleep(1.0)
+
+                # 3. Abrir filtro (con reintento por si React re-renderiza el botón), poner CUIT y tocar Aplicar
+                btn_aplicar = target_gal.get_by_role("button", name=re.compile(r"^Aplicar$", re.I)).first
+                filtro_abierto = await esperar_visible(btn_aplicar, timeout_ms=600)
+                for intento_filtro in range(1, 6):
+                    if filtro_abierto:
+                        break
+                    try:
+                        bf = target_gal.get_by_role("button", name="filterOn").first
+                        await bf.wait_for(state="visible", timeout=10000)
+                        try:
+                            await bf.click(timeout=5000)
+                        except Exception:
+                            try:
+                                await bf.click(force=True, timeout=5000)
+                            except Exception:
+                                await bf.dispatch_event("click")
+                        if await esperar_visible(btn_aplicar, timeout_ms=4000):
+                            filtro_abierto = True
+                            break
+                    except Exception as f_err:
+                        logger.warning("Reintento %d abriendo filtro Galicia: %s", intento_filtro, f_err)
+                        await asyncio.sleep(1.5)
+
+                if not filtro_abierto:
+                    try:
+                        await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                    except Exception:
+                        pass
+                    raise Exception(
+                        "No se pudo abrir el panel de filtros en Banco Galicia (botón filterOn). "
+                        "Revisá ultimo_error.png."
+                    )
+
+                # En el panel de filtros de Galicia el campo CUIT es textbox.nth(2) (igual que en el codegen)
+                cuit_box = target_gal.get_by_role("textbox").nth(2)
+                if not await esperar_visible(cuit_box, timeout_ms=4000):
+                    cuit_box = await buscar_input_por_etiqueta(target_gal, r"cuit|cuil|documento|beneficiario")
+                if cuit_box is None:
+                    raise Exception("No se encontró el campo de CUIT dentro del panel de filtros de Galicia.")
+
+                try:
+                    await cuit_box.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+                except Exception:
+                    pass
+                await cuit_box.fill("", force=True)
+                await cuit_box.fill(cuit_limpio, force=True)
+                await asyncio.sleep(0.4)
+
+                try:
+                    await btn_aplicar.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+                except Exception:
+                    pass
+                try:
+                    await btn_aplicar.click(timeout=5000)
+                except Exception:
+                    try:
+                        await btn_aplicar.evaluate("el => el.click()")
+                    except Exception:
+                        await btn_aplicar.dispatch_event("click")
+
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=8000)
+                except Exception:
+                    pass
+                await asyncio.sleep(1.5)
+
+                await verificar_cancelado()
+                actualizar_estado("Buscando pago en resultados de Galicia...", 82)
+
+                # 4. Seleccionar la fila correcta (priorizando fecha + importe si hay múltiples pagos al mismo CUIT)
+                filas_con_menu = []
+                for _ in range(10):
+                    await verificar_cancelado()
+                    filas = await target_gal.get_by_role("row").all()
+                    filas_con_menu = []
+                    for fila in filas:
+                        try:
+                            btn_menu = fila.get_by_label("Button").first
+                            if await btn_menu.is_visible():
+                                txt_fila = await fila.inner_text()
+                                filas_con_menu.append((fila, btn_menu, txt_fila))
+                        except Exception:
+                            continue
+                    if filas_con_menu:
+                        break
+                    await asyncio.sleep(1.2)
+
+                if not filas_con_menu:
+                    try:
+                        await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                    except Exception:
+                        pass
+                    raise Exception(
+                        f"No se encontraron pagos en Banco Galicia para CUIT '{cuit_limpio}'. "
+                        f"Revisá ultimo_error.png."
+                    )
+
+                def puntaje_fila(txt: str) -> int:
+                    score = 0
+                    if cuit_limpio and cuit_limpio in re.sub(r"\D", "", txt):
+                        score += 2
+                    if fecha_base_str and fecha_base_str in txt:
+                        score += 3
+                    elif fecha_corta and fecha_corta in txt:
+                        score += 2
+                    if importe_norm and importe_norm in txt:
+                        score += 4
+                    return score
+
+                filas_con_menu.sort(key=lambda item: puntaje_fila(item[2]), reverse=True)
+                _, btn_menu_elegido, txt_elegida = filas_con_menu[0]
+                logger.info(
+                    "Fila Galicia elegida (de %d resultados): %s",
+                    len(filas_con_menu),
+                    re.sub(r"\s+", " ", txt_elegida)[:140],
+                )
+
+                actualizar_estado("Descargando comprobante desde Banco Galicia...", 90)
+                await btn_menu_elegido.scroll_into_view_if_needed()
+                try:
+                    await btn_menu_elegido.click(timeout=6000)
+                except Exception:
+                    await btn_menu_elegido.click(force=True, timeout=6000)
+                await asyncio.sleep(0.5)
+
+                item_descargar = target_gal.get_by_role("menuitem", name=re.compile(r"Descargar comprobante", re.I)).first
+                await item_descargar.wait_for(state="visible", timeout=10000)
+
+                async with page.expect_download(timeout=45000) as download_info:
+                    await item_descargar.click()
+
+                download = await download_info.value
+                suggested = download.suggested_filename or f"{base_nombre}.pdf"
+                ext_orig = os.path.splitext(suggested)[1].lower() or ".pdf"
+
+                if ext_orig == ".zip":
+                    ruta_tmp_zip = os.path.join(CARPETA_COMPROBANTES, f"{base_nombre}.zip")
+                    await download.save_as(ruta_tmp_zip)
+                    actualizar_estado("Descomprimiendo comprobante y limpiando ZIP...", 95)
+                    nombre_final_mostrar, ruta_final_extraida = descomprimir_y_limpiar_zip(
+                        ruta_tmp_zip, CARPETA_COMPROBANTES, base_nombre
+                    )
+                else:
+                    ruta_tmp = os.path.join(CARPETA_COMPROBANTES, f".tmp_{int(time.time())}{ext_orig}")
+                    await download.save_as(ruta_tmp)
+                    with open(ruta_tmp, "rb") as f:
+                        contenido = f.read()
+                    try:
+                        os.remove(ruta_tmp)
+                    except Exception:
+                        pass
+                    ruta_final_extraida = os.path.abspath(
+                        escribir_archivo_seguro(CARPETA_COMPROBANTES, base_nombre, ext_orig, contenido)
+                    )
+                    nombre_final_mostrar = os.path.basename(ruta_final_extraida)
+
+                actualizar_estado("¡Comprobante de Galicia descargado!", 100)
+                logger.info("Comprobante Galicia guardado con éxito en: %s", ruta_final_extraida)
+
+                return {
+                    "success": True,
+                    "message": "Descargado!",
+                    "nombre_archivo": nombre_final_mostrar,
+                    "ruta_completa": ruta_final_extraida,
+                }
+            finally:
+                if context is not None:
+                    try:
+                        await context.close()
+                    except Exception:
+                        pass
+    except asyncio.CancelledError:
+        logger.info("Descarga de Galicia cancelada por el usuario.")
+        raise HTTPException(status_code=499, detail="Descarga cancelada por el usuario.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error en descarga Galicia: %s\n%s", e, traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/descargar-comprobante")
+async def descargar_comprobante_api(datos: ComprobanteRequest):
+    global estado_global
+
+    es_galicia = es_pago_galicia(datos)
+
+    if not es_galicia and (not IB_USUARIO or not IB_PASSWORD):
+        raise HTTPException(
+            status_code=500,
+            detail="Faltan credenciales en el archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
+        )
+
+    if proceso_lock.locked():
+        raise HTTPException(
+            status_code=409,
+            detail="Ya hay una descarga de comprobante en curso. Esperá a que termine o cancelala primero.",
+        )
+
+    async with proceso_lock:
+        estado_global["cancelar_proceso"] = False
+        estado_global["proceso_activo"] = True
+        estado_global["solicitando_token"] = False
+        estado_global["token_ingresado"] = None
+        actualizar_estado("Preparando datos de búsqueda...", 10)
+
+        lote_limpio = re.sub(r"(?i)^\s*lote\s*", "", datos.lote or "").strip()
+        cuit_limpio = re.sub(r"\D", "", datos.cuit or "")
+        proveedor_limpio = limpiar_nombre_archivo(datos.beneficiario) or "PROVEEDOR"
+
+        partes_fecha = [p.strip() for p in re.split(r"[/ -]", datos.fecha or "") if p.strip()]
+        if len(partes_fecha) == 3:
+            d = partes_fecha[0].zfill(2)
+            m = partes_fecha[1].zfill(2)
+            y = partes_fecha[2]
+            if len(y) == 2:
+                y = f"20{y}"
+            fecha_base_str = f"{d}/{m}/{y}"
+        else:
+            fecha_base_str = (datos.fecha or "").strip()
+
+        if es_galicia:
+            try:
+                return await descargar_comprobante_galicia(
+                    datos, lote_limpio, cuit_limpio, proveedor_limpio, fecha_base_str
+                )
+            finally:
+                estado_global["proceso_activo"] = False
+                estado_global["solicitando_token"] = False
+                estado_global["token_ingresado"] = None
+
+        try:
+            fecha_obj = datetime.strptime(fecha_base_str, "%d/%m/%Y")
+            fecha_desde_str = (fecha_obj - timedelta(days=4)).strftime("%d/%m/%Y")
+            fecha_hasta_str = (fecha_obj + timedelta(days=4)).strftime("%d/%m/%Y")
+        except Exception:
+            fecha_desde_str = fecha_base_str
+            fecha_hasta_str = fecha_base_str
+
+        nombre_final_zip = f"{proveedor_limpio}_{lote_limpio}.zip" if lote_limpio else f"{proveedor_limpio}_{cuit_limpio}.zip"
+        ruta_final_zip = os.path.join(CARPETA_COMPROBANTES, nombre_final_zip)
+
+        logger.info(
+            "Iniciando descarga -> Lote='%s' | Fecha='%s' (%s a %s) | CUIT='%s' | Beneficiario='%s'",
+            lote_limpio,
+            fecha_base_str,
+            fecha_desde_str,
+            fecha_hasta_str,
+            cuit_limpio,
+            proveedor_limpio,
+        )
+
+        context = None
+        page = None
+        try:
+            actualizar_estado("Iniciando navegador Edge en segundo plano...", 15)
+            async with async_playwright() as p:
+                try:
+                    context = await p.chromium.launch_persistent_context(
+                        user_data_dir=PERFIL_EDGE,
+                        channel="msedge",
+                        headless=BOT_HEADLESS,
+                        user_agent=USER_AGENT_EDGE,
+                        viewport={"width": 1366, "height": 768},
+                        accept_downloads=True,
+                        downloads_path=CARPETA_COMPROBANTES,
+                        args=["--disable-blink-features=AutomationControlled"],
+                    )
+                except Exception as launch_err:
+                    logger.error("Error lanzando Edge: %s", launch_err)
+                    raise Exception(
+                        f"No se pudo abrir Microsoft Edge (¿quedó abierto otro proceso del bot usando perfil_edge_interbanking?): {launch_err}"
+                    )
+
+                try:
+                    page = context.pages[0] if context.pages else await context.new_page()
+
+                    dialog_message = ""
+
+                    async def handle_dialog(dialog):
+                        nonlocal dialog_message
+                        dialog_message = dialog.message
+                        logger.info("Dialog de Interbanking: %s", dialog_message)
+                        await dialog.accept()
+
+                    page.on("dialog", handle_dialog)
+
+                    conectado = False
+                    token_ya_enviado = False
+                    target = page
+                    for intento in range(1, 4):
+                        await verificar_cancelado()
+                        actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 20 + intento * 8)
+
+                        if "interbanking.com.ar" not in page.url:
+                            await page.goto(URL_LOGIN, timeout=60000)
+                            await asyncio.sleep(1.5)
+
+                        token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                        await verificar_cancelado()
+
+                        actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 60)
+                        await page.goto(URL_DESTINO_SIB1, timeout=60000)
+                        await page.wait_for_load_state("domcontentloaded")
+                        await asyncio.sleep(2.5)
+
+                        if await page.locator("a.buttonOK").first.is_visible():
+                            token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                            continue
+
+                        target = await obtener_contexto_formulario(page)
+                        if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                            conectado = True
+                            break
+
+                        # Si rebotó al login al ir a SIB1, intentar loguear en la siguiente iteración
+                        logger.info("Intento %d no llegó al formulario SIB1. URL actual: %s", intento, page.url)
+
+                    if not conectado:
+                        try:
+                            await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                        except Exception:
+                            pass
+                        raise Exception(
+                            f"No se pudo acceder al formulario de Interbanking (SIB1). "
+                            f"URL actual: {page.url}. Revisá ultimo_error.png y bot_log.txt."
+                        )
+
+                    await verificar_cancelado()
+                    actualizar_estado("Cargando filtros de búsqueda...", 72)
+
+                    # 1. Nro de Lote
+                    lote_input = target.locator('input[name*="lote" i], input[name*="Lote" i]').first
+                    if not await lote_input.is_visible():
+                        lote_input = target.locator("text=Nro. de Lote:").locator("xpath=following::input[1]")
+                    await lote_input.scroll_into_view_if_needed()
+                    await lote_input.click()
+                    await lote_input.fill(lote_limpio)
+
+                    # 2. Rango de Fechas Solicitud (±4 días)
+                    cant_fechas = await aplicar_fechas_en_formulario(target, fecha_desde_str, fecha_hasta_str)
+                    logger.info("Campos de fecha actualizados: %d", cant_fechas)
+
+                    # 3. CUIT Cuenta Crédito
+                    cuit_credito = target.locator('input[name="filtro.cuitCuentaCredito"]')
+                    await cuit_credito.scroll_into_view_if_needed()
+                    await cuit_credito.click()
+                    await cuit_credito.fill(cuit_limpio)
+                    await asyncio.sleep(0.5)
+
+                    await verificar_cancelado()
+                    actualizar_estado("Descargando comprobante oficial desde Interbanking...", 85)
+
+                    # 4. Clic y captura de descarga
+                    boton_descarga = target.locator(
+                        'a:has(img[name*="descargarComprobantes" i]), '
+                        'img[name*="descargarComprobantes" i], '
+                        'a:has-text("Descargar Comprobantes")'
+                    ).first
+                    await boton_descarga.scroll_into_view_if_needed()
+
+                    inicio_descarga = time.time()
+                    try:
+                        async with page.expect_download(timeout=45000) as download_info:
+                            await boton_descarga.click(force=True)
+                        download = await download_info.value
+                        await download.save_as(ruta_final_zip)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as dl_err:
+                        logger.warning("Fallback de descarga activado: %s", dl_err)
+                        if dialog_message:
+                            raise Exception(f"Mensaje de Interbanking: {dialog_message}")
+
+                        await asyncio.sleep(3)
+                        archivos = [
+                            os.path.join(CARPETA_COMPROBANTES, f)
+                            for f in os.listdir(CARPETA_COMPROBANTES)
+                            if not f.endswith(".tmp") and not f.endswith(".crdownload")
+                        ]
+                        archivos = [p_arch for p_arch in archivos if os.path.isfile(p_arch)]
+                        nuevos = [p_arch for p_arch in archivos if os.path.getmtime(p_arch) >= inicio_descarga - 2]
+
+                        if nuevos:
+                            mas_reciente = max(nuevos, key=os.path.getmtime)
+                            if mas_reciente != ruta_final_zip:
+                                if os.path.exists(ruta_final_zip):
+                                    os.remove(ruta_final_zip)
+                                os.replace(mas_reciente, ruta_final_zip)
+                        else:
+                            try:
+                                await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                            except Exception:
+                                pass
+                            raise Exception(
+                                f"Interbanking no generó ningún archivo para Lote '{lote_limpio}', "
+                                f"CUIT '{cuit_limpio}' y fecha '{fecha_base_str}' (±4 días). "
+                                f"Verificá los datos o revisá ultimo_error.png."
+                            )
+
+                    actualizar_estado("Descomprimiendo comprobante y limpiando ZIP...", 95)
+                    base_nombre = f"{proveedor_limpio}_{lote_limpio}" if lote_limpio else f"{proveedor_limpio}_{cuit_limpio}"
+                    nombre_final_mostrar, ruta_final_extraida = descomprimir_y_limpiar_zip(
+                        ruta_final_zip, CARPETA_COMPROBANTES, base_nombre
+                    )
+
+                    actualizar_estado("¡Comprobante descargado!", 100)
+                    logger.info("Comprobante descomprimido con éxito en: %s", ruta_final_extraida)
+
+                    return {
+                        "success": True,
+                        "message": "Descargado!",
+                        "nombre_archivo": nombre_final_mostrar,
+                        "ruta_completa": ruta_final_extraida,
+                    }
+                finally:
+                    if context is not None:
+                        try:
+                            await context.close()
+                        except Exception:
+                            pass
+
+        except asyncio.CancelledError:
+            logger.info("Descarga cancelada por el usuario.")
+            raise HTTPException(status_code=499, detail="Descarga cancelada por el usuario.")
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Error en /descargar-comprobante: %s\n%s", e, traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+        finally:
+            estado_global["proceso_activo"] = False
+            estado_global["solicitando_token"] = False
+            estado_global["token_ingresado"] = None
+
+
+@app.post("/abrir-comprobante")
+def abrir_comprobante_api(body: dict):
+    ruta = (body or {}).get("ruta") or CARPETA_COMPROBANTES
+    abrir_ubicacion_archivo(ruta)
+    return {"success": True}
+
+
+# =====================================================================
+# MONITOR DE SALDOS BANCARIOS (INTERBANKING BNA + BANCO GALICIA 288)
+# =====================================================================
+
+def parsear_saldo_texto(texto: str) -> float:
+    try:
+        es_negativo = "-" in (texto or "")
+        monto_str = re.sub(r"[^\d,\.]", "", texto or "")
+        if "," in monto_str and "." in monto_str:
+            if monto_str.rfind(",") > monto_str.rfind("."):
+                monto_str = monto_str.replace(".", "").replace(",", ".")
+            else:
+                monto_str = monto_str.replace(",", "")
+        elif "," in monto_str:
+            monto_str = monto_str.replace(",", ".")
+        val = float(monto_str)
+        return -val if es_negativo else val
+    except Exception:
+        return 0.0
+
+
+def extraer_operativo_actual_bna(texto_pantalla: str, nro_cuenta: str) -> Optional[str]:
+    """Extrae 'Operativo actual' del bloque correspondiente a nro_cuenta en Interbanking."""
+    texto_unido = re.sub(r"(\$\s?-?[\d\.]+)\s*[\r\n]+\s*(\d{2})\b", r"\1,\2", texto_pantalla or "")
+    texto_norm = re.sub(r"[ \t]+", " ", texto_unido)
+
+    patrones_cta = [
+        re.escape(nro_cuenta),
+        re.escape(nro_cuenta.lstrip("0")) if nro_cuenta.lstrip("0") else re.escape(nro_cuenta),
+    ]
+
+    idx_inicio = -1
+    for pat in patrones_cta:
+        m = re.search(pat, texto_norm)
+        if m:
+            idx_inicio = m.end()
+            break
+
+    if idx_inicio == -1:
+        return None
+
+    subtexto = texto_norm[idx_inicio:]
+    corte = re.search(r"\b(?:CC|CA)\s+\d+|\bSubtotal\b", subtexto)
+    bloque = subtexto[:corte.start()] if corte else subtexto[:1000]
+
+    match_op = re.search(
+        r"Operativo\s+actual\b[\s\S]{0,80}?(\$\s?-?[\d\.]+(?:,\d{2})?)",
+        bloque,
+        re.IGNORECASE,
+    )
+    if match_op:
+        return re.sub(r"\s+", " ", match_op.group(1)).strip()
+
+    montos = re.findall(r"\$\s?-?[\d\.]+(?:,\d{2})?", bloque)
+    if len(montos) >= 3:
+        return re.sub(r"\s+", " ", montos[2]).strip()
+    if montos:
+        return re.sub(r"\s+", " ", montos[0]).strip()
+    return None
+
+
+def cargar_saldos_cache() -> dict:
+    if os.path.exists(SALDOS_CACHE_FILE):
+        try:
+            with open(SALDOS_CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception as e:
+            logger.warning("No se pudo leer saldos_cache.json: %s", e)
+    return {
+        "saldos": [],
+        "hora_actualizacion": None,
+        "fecha_actualizacion": None,
+        "umbral_minimo": UMBRAL_MINIMO,
+        "error_ib": None,
+        "error_galicia": None,
+    }
+
+
+def guardar_saldos_cache(data: dict):
+    try:
+        with open(SALDOS_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.warning("No se pudo guardar saldos_cache.json: %s", e)
+
+
+def enviar_telegram_saldos(datos_totales: list, hora_act: str):
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    try:
+        lineas = [f"• *{d['banco']} ({d['apodo']})*: {d['saldo_str']}" for d in datos_totales]
+        msg = f"📊 *Resumen de Saldos ({hora_act})*\n\n" + "\n".join(lineas)
+        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+        payload = json.dumps({
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": msg,
+            "parse_mode": "Markdown",
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception as e:
+        logger.warning("Error enviando resumen a Telegram: %s", e)
+
+
+async def _lanzar_contexto_persistente(p, user_data_dir: str, viewport: dict):
+    try:
+        return await p.chromium.launch_persistent_context(
+            user_data_dir=user_data_dir,
+            channel="msedge",
+            headless=BOT_HEADLESS,
+            user_agent=USER_AGENT_EDGE,
+            viewport=viewport,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
+    except Exception:
+        return await p.chromium.launch_persistent_context(
+            user_data_dir=user_data_dir,
+            channel="chrome",
+            headless=BOT_HEADLESS,
+            user_agent=USER_AGENT_EDGE,
+            viewport=viewport,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
+
+
+async def consultar_saldos_interbanking(p):
+    if not IB_USUARIO or not IB_PASSWORD:
+        return [
+            {
+                "banco": meta["banco"],
+                "apodo": meta["apodo"],
+                "cuenta": nro,
+                "saldo_str": "Sin credenciales",
+                "saldo_num": 0.0,
+            }
+            for nro, meta in CUENTAS_BNA.items()
+        ], "Faltan credenciales de Interbanking en .env"
+
+    context = await _lanzar_contexto_persistente(p, PERFIL_EDGE, {"width": 1366, "height": 850})
+    page = context.pages[0] if context.pages else await context.new_page()
+    resultados = []
+    error_ib = None
+
+    try:
+        actualizar_estado("Interbanking: Conectando para leer saldos BNA...", 20)
+        await page.goto(URL_LOGIN, timeout=60000)
+        await asyncio.sleep(2.0)
+
+        # Reutiliza el mismo flujo de login + Token del portal
+        await manejar_pantalla_seguridad_o_login(page, token_ya_enviado=False)
+        await verificar_cancelado()
+
+        actualizar_estado("Interbanking: Consultando saldos BNA...", 55)
+        await page.goto("https://web.interbanking.com.ar/consultas/saldos", timeout=45000)
+        await page.get_by_text("B.N.A.", exact=False).first.wait_for(state="visible", timeout=25000)
+        await asyncio.sleep(1.5)
+
+        # Desplegar B.N.A.
+        bna_el = page.get_by_text("B.N.A.", exact=False).first
+        await bna_el.scroll_into_view_if_needed()
+        await asyncio.sleep(0.4)
+        await bna_el.click(force=True)
+        await asyncio.sleep(1.5)
+
+        texto_check = await page.locator("body").inner_text()
+        if "00160740005133" not in texto_check and "00160740022944" not in texto_check:
+            btn_bna = page.locator("button, [role='button'], svg").filter(has_text=re.compile(r"B\.N\.A\.", re.I)).first
+            if await btn_bna.count() > 0:
+                await btn_bna.click(force=True)
+                await asyncio.sleep(1.5)
+
+        texto_check = await page.locator("body").inner_text()
+        if "00160740005133" not in texto_check and "00160740022944" not in texto_check:
+            flechas = await page.locator("svg.chakra-icon.chakra-accordion__icon, svg.css-1nznyd8").all()
+            if flechas:
+                await flechas[0].scroll_into_view_if_needed()
+                await flechas[0].click(force=True)
+                await asyncio.sleep(1.5)
+
+        texto_check = await page.locator("body").inner_text()
+        if "00160740005133" not in texto_check and "00160740022944" not in texto_check:
+            box = await bna_el.bounding_box()
+            if box:
+                await page.mouse.click(box["x"] + box["width"] + 40, box["y"] + box["height"] / 2)
+                await asyncio.sleep(1.5)
+
+        for _ in range(5):
+            await page.mouse.wheel(0, 600)
+            await asyncio.sleep(0.35)
+        await page.mouse.wheel(0, -3000)
+        await asyncio.sleep(1.0)
+
+        texto_pantalla = await page.locator("body").inner_text()
+        try:
+            with open(os.path.join(BASE_DIR, "debug_interbanking.txt"), "w", encoding="utf-8") as f:
+                f.write(texto_pantalla)
+        except Exception:
+            pass
+
+        for nro, meta in CUENTAS_BNA.items():
+            saldo_str = extraer_operativo_actual_bna(texto_pantalla, nro)
+            resultados.append({
+                "banco": meta["banco"],
+                "apodo": meta["apodo"],
+                "cuenta": nro,
+                "saldo_str": saldo_str if saldo_str else "No detectado",
+                "saldo_num": parsear_saldo_texto(saldo_str) if saldo_str else 0.0,
+            })
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        error_ib = str(e)
+        logger.error("Error leyendo saldos Interbanking: %s", e)
+        if not resultados:
+            for nro, meta in CUENTAS_BNA.items():
+                resultados.append({
+                    "banco": meta["banco"],
+                    "apodo": meta["apodo"],
+                    "cuenta": nro,
+                    "saldo_str": "Error lectura",
+                    "saldo_num": 0.0,
+                })
+    finally:
+        try:
+            await context.close()
+        except Exception:
+            pass
+
+    return resultados, error_ib
+
+
+async def consultar_saldos_galicia(p):
+    resultado = {
+        "banco": "Galicia",
+        "apodo": "288",
+        "cuenta": "0000288-4 133-6",
+        "saldo_str": "No detectado",
+        "saldo_num": 0.0,
+    }
+    if not GALICIA_USUARIO or not GALICIA_PASSWORD:
+        resultado["saldo_str"] = "Sin credenciales"
+        return resultado, "Faltan credenciales de Galicia en .env (GALICIA_USUARIO / GALICIA_PASSWORD)"
+
+    context = await _lanzar_contexto_persistente(p, PERFIL_EDGE_GALICIA, {"width": 1366, "height": 900})
+    page = context.pages[0] if context.pages else await context.new_page()
+    error_gal = None
+
+    try:
+        await page.goto(URL_GALICIA_BASE, timeout=60000)
+        await page.wait_for_load_state("domcontentloaded")
+
+        inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
+        inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
+        menu_pagos = page.get_by_test_id("handPayment").get_by_text("Pagos").first
+
+        pantalla_login = False
+        inicio_esp = time.time()
+        while time.time() - inicio_esp < 20:
+            await verificar_cancelado()
+            if await inp_usuario_gal.is_visible():
+                pantalla_login = True
+                break
+            if await menu_pagos.is_visible() or "/cuentas" in page.url:
+                break
+            await asyncio.sleep(0.4)
+
+        if pantalla_login:
+            await inp_usuario_gal.click()
+            await inp_usuario_gal.fill(GALICIA_USUARIO)
+            await inp_clave_gal.click()
+            await inp_clave_gal.fill(GALICIA_PASSWORD)
+            await inp_clave_gal.press("Enter")
+            try:
+                await inp_clave_gal.wait_for(state="hidden", timeout=15000)
+            except Exception:
+                await hacer_clic_boton_ingreso(page)
+                await asyncio.sleep(3)
+            await asyncio.sleep(2.0)
+
+        if "/cuentas" not in page.url:
+            await page.goto(URL_GALICIA_CUENTAS, timeout=45000)
+        await page.wait_for_load_state("domcontentloaded")
+
+        # Esperar hasta 20s a que aparezca el texto de la cuenta 0000288
+        inicio_cta = time.time()
+        saldo_galicia = None
+        while time.time() - inicio_cta < 20:
+            await verificar_cancelado()
+            saldo_galicia = await page.evaluate("""
+                () => {
+                    const candidatos = Array.from(document.querySelectorAll('div, section, tr, li, article')).filter(el => {
+                        const txt = el.innerText || '';
+                        return (txt.includes('0000288') || txt.includes('0000288-4') || txt.includes('288-4')) && txt.includes('$');
+                    });
+                    if (candidatos.length === 0) return null;
+                    candidatos.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+                    const match = candidatos[0].innerText.match(/\\$\\s?-?[\\d\\.]+(?:,\\d{2})?/);
+                    return match ? match[0] : null;
+                }
+            """)
+            if saldo_galicia:
+                break
+            await asyncio.sleep(0.8)
+
+        try:
+            texto_gal = await page.locator("body").inner_text()
+            with open(os.path.join(BASE_DIR, "debug_galicia.txt"), "w", encoding="utf-8") as f:
+                f.write(texto_gal)
+        except Exception:
+            pass
+
+        if saldo_galicia:
+            resultado["saldo_str"] = re.sub(r"\s+", " ", saldo_galicia).strip()
+            resultado["saldo_num"] = parsear_saldo_texto(saldo_galicia)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        error_gal = str(e)
+        logger.error("Error leyendo saldo Galicia: %s", e)
+        resultado["saldo_str"] = "Error lectura"
+    finally:
+        try:
+            await context.close()
+        except Exception:
+            pass
+
+    return resultado, error_gal
+
+
+@app.get("/saldos")
+def obtener_saldos_cache_api():
+    cache = cargar_saldos_cache()
+    cache["ok"] = True
+    cache["consultando"] = proceso_lock.locked()
+    return cache
+
+
+@app.post("/consultar-saldos")
+async def consultar_saldos_api():
+    global estado_global
+
+    if proceso_lock.locked():
+        raise HTTPException(
+            status_code=409,
+            detail="El bot está ocupado en este momento (descargando un comprobante o consultando saldos). Esperá unos segundos.",
+        )
+
+    async with proceso_lock:
+        estado_global["cancelar_proceso"] = False
+        estado_global["proceso_activo"] = True
+        estado_global["solicitando_token"] = False
+        estado_global["token_ingresado"] = None
+        actualizar_estado("Iniciando consulta de saldos (Interbanking + Galicia)...", 10)
+
+        try:
+            async with async_playwright() as p:
+                (res_bna, error_ib), (res_galicia, error_gal) = await asyncio.gather(
+                    consultar_saldos_interbanking(p),
+                    consultar_saldos_galicia(p),
+                )
+
+            datos_totales = res_bna + [res_galicia]
+            ahora = datetime.now()
+            hora_act = ahora.strftime("%H:%M:%S")
+            fecha_act = ahora.strftime("%d/%m/%Y")
+
+            payload = {
+                "ok": True,
+                "saldos": datos_totales,
+                "hora_actualizacion": hora_act,
+                "fecha_actualizacion": fecha_act,
+                "umbral_minimo": UMBRAL_MINIMO,
+                "error_ib": error_ib,
+                "error_galicia": error_gal,
+            }
+            guardar_saldos_cache(payload)
+            enviar_telegram_saldos(datos_totales, hora_act)
+
+            actualizar_estado("¡Saldos actualizados!", 100)
+            logger.info("Saldos actualizados con éxito (%d cuentas)", len(datos_totales))
+            return payload
+        except asyncio.CancelledError:
+            logger.info("Consulta de saldos cancelada por el usuario.")
+            raise HTTPException(status_code=499, detail="Consulta de saldos cancelada por el usuario.")
+        except Exception as e:
+            logger.error("Error en /consultar-saldos: %s\n%s", e, traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+        finally:
+            estado_global["proceso_activo"] = False
+            estado_global["solicitando_token"] = False
+            estado_global["token_ingresado"] = None
+
+
+# =====================================================================
+# AUTO-ACTUALIZACIÓN DEL BOT DESDE GITHUB (SIN TOCAR .env NI PERFILES)
+# =====================================================================
+
+def _extraer_version_codigo(codigo: str) -> str:
+    m = re.search(r'^BOT_VERSION\s*=\s*["\']([^"\']+)["\']', codigo, re.MULTILINE)
+    return m.group(1) if m else "desconocida"
+
+
+def descargar_y_validar_actualizacion() -> dict:
+    if not URL_BOT_ACTUALIZACION:
+        return {"ok": False, "actualizado": False, "version": BOT_VERSION, "message": "URL de actualización no configurada."}
+
+    sep = "&" if "?" in URL_BOT_ACTUALIZACION else "?"
+    url = f"{URL_BOT_ACTUALIZACION}{sep}_t={int(time.time())}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "PortalsovichBotUpdater/1.0",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw_bytes = resp.read()
+
+    nuevo_codigo = raw_bytes.decode("utf-8")
+    if len(nuevo_codigo) < 10000 or "FastAPI" not in nuevo_codigo or "BOT_VERSION" not in nuevo_codigo:
+        raise ValueError("El archivo descargado desde GitHub no parece ser un server_bot.py válido.")
+
+    # Verificar sintaxis Python antes de sobrescribir el archivo local
+    compile(nuevo_codigo, "server_bot.py", "exec")
+
+    ruta_actual = os.path.abspath(__file__)
+    try:
+        with open(ruta_actual, "rb") as f:
+            hash_actual = hashlib.sha256(f.read()).hexdigest()
+    except Exception:
+        hash_actual = ""
+
+    nuevo_norm = nuevo_codigo.replace("\r\n", "\n").encode("utf-8")
+    with open(ruta_actual, "r", encoding="utf-8", errors="ignore") as f:
+        actual_norm = f.read().replace("\r\n", "\n").encode("utf-8")
+
+    hash_actual_norm = hashlib.sha256(actual_norm).hexdigest()
+    hash_nuevo_norm = hashlib.sha256(nuevo_norm).hexdigest()
+    nueva_version = _extraer_version_codigo(nuevo_codigo)
+
+    if hash_actual_norm == hash_nuevo_norm:
+        return {
+            "ok": True,
+            "actualizado": False,
+            "version": BOT_VERSION,
+            "message": f"Ya tenés la última versión del bot (v{BOT_VERSION}).",
+        }
+
+    ruta_tmp = ruta_actual + ".new"
+    with open(ruta_tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(nuevo_codigo)
+    os.replace(ruta_tmp, ruta_actual)
+    logger.info("Bot actualizado desde GitHub: v%s -> v%s", BOT_VERSION, nueva_version)
+    return {
+        "ok": True,
+        "actualizado": True,
+        "version_anterior": BOT_VERSION,
+        "version": nueva_version,
+        "message": f"Bot actualizado a v{nueva_version}. Reiniciando en segundo plano...",
+    }
+
+
+def _lanzar_reinicio_bot(delay_seg: float = 0.8):
+    def _worker():
+        time.sleep(delay_seg)
+        ruta_script = os.path.abspath(__file__)
+        env = os.environ.copy()
+        env["BOT_SKIP_AUTOUPDATE"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        try:
+            if os.name == "nt":
+                # Espera 2s a que este proceso libere el puerto 5000 y luego levanta el nuevo
+                cmd = f'timeout /t 2 /nobreak >nul && start "" "{sys.executable}" "{ruta_script}"'
+                CREATE_NO_WINDOW = 0x08000000
+                subprocess.Popen(
+                    ["cmd", "/c", cmd],
+                    cwd=BASE_DIR,
+                    env=env,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+            else:
+                subprocess.Popen([sys.executable, ruta_script], cwd=BASE_DIR, env=env)
+        except Exception as e:
+            logger.error("Error relanzando bot tras actualización: %s", e)
+        finally:
+            os._exit(0)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+@app.post("/actualizar-bot")
+def actualizar_bot_api():
+    if proceso_lock.locked():
+        raise HTTPException(
+            status_code=409,
+            detail="El bot está ocupado en este momento. Esperá a que termine antes de actualizar.",
+        )
+    try:
+        res = descargar_y_validar_actualizacion()
+        if res.get("actualizado"):
+            _lanzar_reinicio_bot(delay_seg=0.8)
+        return res
+    except Exception as e:
+        logger.error("Error en /actualizar-bot: %s", e)
+        raise HTTPException(status_code=500, detail=f"No se pudo actualizar el bot: {e}")
+
+
+def _chequear_actualizacion_al_iniciar():
+    if os.environ.get("BOT_SKIP_AUTOUPDATE") == "1":
+        return
+    try:
+        res = descargar_y_validar_actualizacion()
+        if res.get("actualizado"):
+            logger.info("Nueva versión descargada al iniciar (%s). Relanzando...", res.get("version"))
+            env = os.environ.copy()
+            env["BOT_SKIP_AUTOUPDATE"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            kwargs = {"cwd": BASE_DIR, "env": env}
+            if os.name == "nt":
+                kwargs["creationflags"] = 0x08000000
+            subprocess.Popen([sys.executable, os.path.abspath(__file__)], **kwargs)
+            sys.exit(0)
+    except Exception as e:
+        logger.warning("No se pudo verificar actualización al iniciar (se usa versión local v%s): %s", BOT_VERSION, e)
+
+
+if __name__ == "__main__":
+    _chequear_actualizacion_al_iniciar()
+    logger.info("Iniciando servidor del bot v%s en http://127.0.0.1:5000 (headless=%s)", BOT_VERSION, BOT_HEADLESS)
+    uvicorn.run(app, host="127.0.0.1", port=5000, use_colors=False)
