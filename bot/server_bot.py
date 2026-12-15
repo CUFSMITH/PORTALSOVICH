@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.15-4"
+BOT_VERSION = "2026.12.15-5"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1140,6 +1140,104 @@ async def _iniciar_keepalive_sesiones_fondo():
                 pass
 
     asyncio.create_task(_keepalive_loop())
+
+
+# =====================================================================
+# ODOO: configuración por usuario (se guarda solo en esta PC) + chequeo de conexión
+# =====================================================================
+import xmlrpc.client
+ODOO_CONFIG_PATH = os.path.join(BASE_DIR, "odoo_config.json")
+
+
+class OdooConfigRequest(BaseModel):
+    url: str = ""
+    db: str = ""
+    usuario: str = ""
+    api_key: str = ""
+
+
+def _odoo_leer_config() -> dict:
+    try:
+        with open(ODOO_CONFIG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _odoo_normalizar_url(url: str) -> str:
+    url = (url or "").strip().rstrip("/")
+    if url and not url.startswith("http"):
+        url = "https://" + url
+    # tolera pegar https://empresa.odoo.com/odoo
+    url = re.sub(r"/(odoo|web)(/.*)?$", "", url)
+    return url
+
+
+def _odoo_probar_conexion(cfg: dict) -> dict:
+    url = _odoo_normalizar_url(cfg.get("url", ""))
+    usuario = (cfg.get("usuario") or "").strip()
+    api_key = (cfg.get("api_key") or "").strip()
+    db = (cfg.get("db") or "").strip()
+    if not url or not usuario or not api_key:
+        return {"ok": False, "error": "Completá URL, usuario y API key."}
+    try:
+        common = xmlrpc.client.ServerProxy(f"{url}/xmlrpc/2/common", allow_none=True)
+        version = (common.version() or {}).get("server_version", "?")
+    except Exception as e:
+        return {"ok": False, "error": f"No se pudo conectar a {url}: {e}"}
+
+    if not db:
+        db = re.sub(r"^https?://", "", url).split(".")[0]
+    uid = None
+    try:
+        uid = common.authenticate(db, usuario, api_key, {})
+    except Exception as e:
+        return {"ok": False, "error": f"Error de autenticación (base '{db}'): {e}"}
+    if not uid:
+        return {"ok": False, "error": f"Usuario o API key incorrectos (base '{db}')."}
+    nombre = usuario
+    try:
+        obj = xmlrpc.client.ServerProxy(f"{url}/xmlrpc/2/object", allow_none=True)
+        r = obj.execute_kw(db, uid, api_key, "res.users", "read", [[uid]], {"fields": ["name"]})
+        if r:
+            nombre = r[0].get("name") or usuario
+    except Exception:
+        pass
+    return {"ok": True, "version": version, "uid": uid, "db": db, "url": url, "nombre": nombre}
+
+
+@app.get("/odoo/estado")
+async def odoo_estado():
+    cfg = _odoo_leer_config()
+    if not cfg.get("api_key"):
+        return {"ok": True, "configurado": False}
+    res = await asyncio.to_thread(_odoo_probar_conexion, cfg)
+    return {"ok": True, "configurado": True, "conexion": res, "url": cfg.get("url", ""), "usuario": cfg.get("usuario", "")}
+
+
+@app.post("/odoo/configurar")
+async def odoo_configurar(body: OdooConfigRequest):
+    cfg = {
+        "url": _odoo_normalizar_url(body.url),
+        "db": body.db.strip(),
+        "usuario": body.usuario.strip(),
+        "api_key": body.api_key.strip(),
+    }
+    res = await asyncio.to_thread(_odoo_probar_conexion, cfg)
+    if res.get("ok"):
+        cfg["db"] = res["db"]
+        with open(ODOO_CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+    return res
+
+
+@app.post("/odoo/desconectar")
+async def odoo_desconectar():
+    try:
+        os.remove(ODOO_CONFIG_PATH)
+    except FileNotFoundError:
+        pass
+    return {"ok": True}
 
 
 @app.get("/estado-bot")

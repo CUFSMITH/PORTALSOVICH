@@ -1213,6 +1213,31 @@
           </div>
         </fieldset>
 
+        <!-- Conexión a Odoo (por usuario, se guarda solo en la PC de cada uno) -->
+        <fieldset class="border border-[#a8b4be] bg-white p-3 rounded-xl shadow-sm">
+          <legend class="font-bold text-xs text-blue-900 px-1.5">🟣 Conexión con Odoo (tu API personal)</legend>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+            <label class="font-bold text-gray-700">URL de Odoo
+              <input id="odooUrl" type="text" value="https://argeninta.odoo.com" class="w-full border border-gray-300 rounded px-2 py-1 font-normal" />
+            </label>
+            <label class="font-bold text-gray-700">Usuario (mail de login)
+              <input id="odooUsuario" type="text" autocomplete="off" class="w-full border border-gray-300 rounded px-2 py-1 font-normal" />
+            </label>
+            <label class="font-bold text-gray-700">API key
+              <input id="odooApiKey" type="password" autocomplete="new-password" class="w-full border border-gray-300 rounded px-2 py-1 font-normal" />
+            </label>
+            <label class="font-bold text-gray-700">Base de datos (opcional)
+              <input id="odooDb" type="text" placeholder="se detecta sola" class="w-full border border-gray-300 rounded px-2 py-1 font-normal" />
+            </label>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 mt-2">
+            <button id="btnOdooGuardar" onclick="guardarConexionOdoo()" class="ios-btn-green font-bold text-xs px-3 py-1.5 rounded">💾 Guardar y probar conexión</button>
+            <button onclick="desconectarOdoo()" class="ios-btn-red font-bold text-xs px-3 py-1.5 rounded">Desconectar</button>
+            <span id="odooEstadoMsg" class="text-[11px] text-gray-600">Consultando...</span>
+          </div>
+          <div class="text-[10px] text-gray-500 mt-1">La clave se guarda solo en el bot de esta PC (nunca en la nube ni en GitHub). Cada compañero carga la suya.</div>
+        </fieldset>
+
         <!-- Barra de progreso en vivo -->
         <div id="saldosProgresoBox" class="hidden bg-white border border-blue-400 rounded-xl p-3 space-y-2 shadow-sm">
           <div class="flex items-center justify-between gap-2">
@@ -1913,6 +1938,7 @@
       } else if (seccion === 'ajustes' || seccion === 'saldos') {
         document.getElementById('sec-ajustes').classList.remove('hidden');
         inicializarSeccionSaldos();
+        if (typeof refrescarEstadoOdoo === 'function') refrescarEstadoOdoo();
       } else {
         document.getElementById('sec-verificador').classList.remove('hidden');
       }
@@ -3708,6 +3734,57 @@
         ${fila('Beneficiario', it.beneficiario)}${fila('Importe', imp)}${fila('Fecha', it.fecha)}${fila('Lote', it.lote)}${fila('CUIT', it.cuit)}${fila('Cuenta', it.cuenta)}
         ${fila('👤 Cargado por', quien)}${cuando ? fila('Última modificación', cuando) : ''}
         <div style="text-align:right;margin-top:12px"><button onclick="document.getElementById('modalDetallePagoHist').remove()" style="padding:5px 14px;border-radius:6px;background:#1e40af;color:#fff;font-weight:700">Cerrar</button></div></div>`;
+    }
+
+    async function refrescarEstadoOdoo() {
+      const msg = document.getElementById('odooEstadoMsg');
+      if (!msg) return;
+      try {
+        const r = await fetch('http://127.0.0.1:5000/odoo/estado');
+        if (!r.ok) throw new Error('bot viejo');
+        const d = await r.json();
+        if (!d.configurado) { msg.textContent = '⚪ Sin configurar'; msg.style.color = '#6b7280'; return; }
+        document.getElementById('odooUrl').value = d.url || document.getElementById('odooUrl').value;
+        document.getElementById('odooUsuario').value = d.usuario || '';
+        if (d.conexion && d.conexion.ok) {
+          msg.textContent = `🟢 Conectado como ${d.conexion.nombre} (Odoo ${d.conexion.version})`; msg.style.color = '#15803d';
+        } else {
+          msg.textContent = '🔴 ' + ((d.conexion && d.conexion.error) || 'Sin conexión'); msg.style.color = '#b91c1c';
+        }
+      } catch (e) {
+        msg.textContent = '⚠️ No se pudo consultar el bot local (¿está corriendo y actualizado?)'; msg.style.color = '#b45309';
+      }
+    }
+
+    async function guardarConexionOdoo() {
+      const msg = document.getElementById('odooEstadoMsg');
+      const body = {
+        url: document.getElementById('odooUrl').value,
+        usuario: document.getElementById('odooUsuario').value,
+        api_key: document.getElementById('odooApiKey').value,
+        db: document.getElementById('odooDb').value
+      };
+      msg.textContent = '⏳ Probando conexión...'; msg.style.color = '#1e3a8a';
+      try {
+        const r = await fetch('http://127.0.0.1:5000/odoo/configurar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (r.status === 404) throw new Error('Tu bot local no tiene esta función. Actualizalo en ⬆️ Actualizar Bot.');
+        const d = await r.json();
+        if (d.ok) {
+          document.getElementById('odooApiKey').value = '';
+          msg.textContent = `🟢 Conectado como ${d.nombre} (Odoo ${d.version}). Clave guardada en esta PC.`; msg.style.color = '#15803d';
+        } else {
+          msg.textContent = '🔴 ' + d.error; msg.style.color = '#b91c1c';
+        }
+      } catch (e) {
+        msg.textContent = '⚠️ ' + e.message; msg.style.color = '#b45309';
+      }
+    }
+
+    async function desconectarOdoo() {
+      if (!confirm('¿Borrar la API key de Odoo guardada en esta PC?')) return;
+      try { await fetch('http://127.0.0.1:5000/odoo/desconectar', { method: 'POST' }); } catch (_) {}
+      document.getElementById('odooApiKey').value = '';
+      refrescarEstadoOdoo();
     }
 
     function limpiarFiltrosHistorial() {
