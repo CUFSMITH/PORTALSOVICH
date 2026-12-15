@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.15-2"
+BOT_VERSION = "2026.12.15-3"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1035,7 +1035,7 @@ class GestorSesionesBancarias:
                 try:
                     if main_page.is_closed():
                         raise RuntimeError("La pestaña oculta principal estaba cerrada.")
-                    await main_page.evaluate("1")
+                    await asyncio.wait_for(main_page.evaluate("1"), timeout=6)
                     for extra in list(ctx.pages):
                         if extra != main_page:
                             try:
@@ -1072,19 +1072,18 @@ class GestorSesionesBancarias:
         NO cierra la pestaña oculta principal (para no perder sessionStorage ni cookies),
         pero limpia cualquier popup secundario que haya quedado abierto durante la tarea.
         """
-        async with self._lock:
-            for clave in ("interbanking", "galicia"):
-                ctx = self._ctx_fondo.get(clave)
-                main_page = self._page_fondo.get(clave)
-                if ctx is None or main_page is None:
-                    continue
-                for extra in list(ctx.pages):
-                    if extra != main_page:
-                        try:
-                            if not extra.is_closed():
-                                await extra.close()
-                        except Exception:
-                            pass
+        for clave in ("interbanking", "galicia"):
+            ctx = self._ctx_fondo.get(clave)
+            main_page = self._page_fondo.get(clave)
+            if ctx is None or main_page is None:
+                continue
+            for extra in list(ctx.pages):
+                if extra != main_page:
+                    try:
+                        if not extra.is_closed():
+                            await asyncio.wait_for(extra.close(), timeout=4)
+                    except Exception:
+                        pass
 
     async def ping_keepalive_si_activo(self) -> None:
         """Mantiene vivas las cookies/sesión en segundo plano cuando el bot está libre (nunca inicia login solo)."""
@@ -1101,9 +1100,9 @@ class GestorSesionesBancarias:
                     url_actual = (main_page.url or "").lower()
                     if not url_actual.startswith("https://") or "login" in url_actual or "logout" in url_actual:
                         continue
-                    await main_page.evaluate(
-                        "fetch(window.location.origin + '/', { credentials: 'include', cache: 'no-store' }).catch(() => {})"
-                    )
+                    await asyncio.wait_for(main_page.evaluate(
+                        "fetch(window.location.origin + '/', { credentials: 'include', cache: 'no-store' }).catch(() => {}) && 1"
+                    ), timeout=6)
                 except Exception:
                     pass
 
@@ -1970,80 +1969,81 @@ async def _descargar_lote_interbanking(
                 )
                 dialog_message = ""
                 try:
-                    est_loop, frm_loop = await esperar_formulario_sib1(page, timeout_seg=2.5)
-                    if est_loop == "listo":
-                        target = frm_loop
-                    else:
-                        await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
-                        est_loop2, frm_loop2 = await esperar_formulario_sib1(page, timeout_seg=8.0)
-                        if est_loop2 != "listo":
-                            raise Exception("El formulario SIB1 no respondió al buscar el siguiente comprobante.")
-                        target = frm_loop2
-
-                    lote_input = target.locator('input[name*="lote" i], input[name*="Lote" i]').first
-                    if not await lote_input.is_visible():
-                        lote_input = target.locator("text=Nro. de Lote:").locator("xpath=following::input[1]")
-                    await lote_input.scroll_into_view_if_needed()
-                    await lote_input.fill("")
-                    await lote_input.fill(item["lote_limpio"])
-
-                    await aplicar_fechas_en_formulario(target, item["fecha_desde_str"], item["fecha_hasta_str"])
-
-                    cuit_credito = target.locator('input[name="filtro.cuitCuentaCredito"]')
-                    await cuit_credito.scroll_into_view_if_needed()
-                    await cuit_credito.fill("")
-                    await cuit_credito.fill(item["cuit_limpio"])
-                    await asyncio.sleep(0.4)
-
-                    boton_descarga = target.locator(
-                        'a:has(img[name*="descargarComprobantes" i]), '
-                        'img[name*="descargarComprobantes" i], '
-                        'a:has-text("Descargar Comprobantes")'
-                    ).first
-                    await boton_descarga.scroll_into_view_if_needed()
-
-                    ruta_final_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
-                    inicio_descarga = time.time()
-                    try:
-                        async with page.expect_download(timeout=30000) as download_info:
-                            await boton_descarga.click(force=True)
-                        download = await download_info.value
-                        await download.save_as(ruta_final_zip)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        if dialog_message:
-                            raise Exception(f"Interbanking: {dialog_message}")
-                        await asyncio.sleep(2.2)
-                        archivos = [
-                            os.path.join(CARPETA_COMPROBANTES, f)
-                            for f in os.listdir(CARPETA_COMPROBANTES)
-                            if not f.endswith(".tmp") and not f.endswith(".crdownload")
-                        ]
-                        archivos = [p_a for p_a in archivos if os.path.isfile(p_a)]
-                        nuevos = [p_a for p_a in archivos if os.path.getmtime(p_a) >= inicio_descarga - 2]
-                        if nuevos:
-                            mas_rec = max(nuevos, key=os.path.getmtime)
-                            if mas_rec != ruta_final_zip:
-                                if os.path.exists(ruta_final_zip):
-                                    os.remove(ruta_final_zip)
-                                os.replace(mas_rec, ruta_final_zip)
+                    async with asyncio.timeout(100):
+                        est_loop, frm_loop = await esperar_formulario_sib1(page, timeout_seg=2.5)
+                        if est_loop == "listo":
+                            target = frm_loop
                         else:
-                            raise Exception(
-                                f"Sin archivo para Lote '{item['lote_limpio']}', CUIT '{item['cuit_limpio']}', fecha '{item['fecha_base_str']}'."
-                            )
+                            await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                            est_loop2, frm_loop2 = await esperar_formulario_sib1(page, timeout_seg=8.0)
+                            if est_loop2 != "listo":
+                                raise Exception("El formulario SIB1 no respondió al buscar el siguiente comprobante.")
+                            target = frm_loop2
 
-                    nombre_final, ruta_final = descomprimir_y_limpiar_zip(
-                        ruta_final_zip, CARPETA_COMPROBANTES, item["base_nombre"]
-                    )
-                    descargados.append({
-                        "beneficiario": item["proveedor_limpio"],
-                        "banco": "Interbanking",
-                        "nombre_archivo": nombre_final,
-                        "ruta_completa": ruta_final,
-                    })
-                    logger.info("[Lote IB %d/%d] Descargado OK: %s", nro_actual, total_global, nombre_final)
-                    await asyncio.sleep(0.5)
+                        lote_input = target.locator('input[name*="lote" i], input[name*="Lote" i]').first
+                        if not await lote_input.is_visible():
+                            lote_input = target.locator("text=Nro. de Lote:").locator("xpath=following::input[1]")
+                        await lote_input.scroll_into_view_if_needed()
+                        await lote_input.fill("")
+                        await lote_input.fill(item["lote_limpio"])
+
+                        await aplicar_fechas_en_formulario(target, item["fecha_desde_str"], item["fecha_hasta_str"])
+
+                        cuit_credito = target.locator('input[name="filtro.cuitCuentaCredito"]')
+                        await cuit_credito.scroll_into_view_if_needed()
+                        await cuit_credito.fill("")
+                        await cuit_credito.fill(item["cuit_limpio"])
+                        await asyncio.sleep(0.4)
+
+                        boton_descarga = target.locator(
+                            'a:has(img[name*="descargarComprobantes" i]), '
+                            'img[name*="descargarComprobantes" i], '
+                            'a:has-text("Descargar Comprobantes")'
+                        ).first
+                        await boton_descarga.scroll_into_view_if_needed()
+
+                        ruta_final_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
+                        inicio_descarga = time.time()
+                        try:
+                            async with page.expect_download(timeout=30000) as download_info:
+                                await boton_descarga.click(force=True)
+                            download = await download_info.value
+                            await download.save_as(ruta_final_zip)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            if dialog_message:
+                                raise Exception(f"Interbanking: {dialog_message}")
+                            await asyncio.sleep(2.2)
+                            archivos = [
+                                os.path.join(CARPETA_COMPROBANTES, f)
+                                for f in os.listdir(CARPETA_COMPROBANTES)
+                                if not f.endswith(".tmp") and not f.endswith(".crdownload")
+                            ]
+                            archivos = [p_a for p_a in archivos if os.path.isfile(p_a)]
+                            nuevos = [p_a for p_a in archivos if os.path.getmtime(p_a) >= inicio_descarga - 2]
+                            if nuevos:
+                                mas_rec = max(nuevos, key=os.path.getmtime)
+                                if mas_rec != ruta_final_zip:
+                                    if os.path.exists(ruta_final_zip):
+                                        os.remove(ruta_final_zip)
+                                    os.replace(mas_rec, ruta_final_zip)
+                            else:
+                                raise Exception(
+                                    f"Sin archivo para Lote '{item['lote_limpio']}', CUIT '{item['cuit_limpio']}', fecha '{item['fecha_base_str']}'."
+                                )
+
+                        nombre_final, ruta_final = descomprimir_y_limpiar_zip(
+                            ruta_final_zip, CARPETA_COMPROBANTES, item["base_nombre"]
+                        )
+                        descargados.append({
+                            "beneficiario": item["proveedor_limpio"],
+                            "banco": "Interbanking",
+                            "nombre_archivo": nombre_final,
+                            "ruta_completa": ruta_final,
+                        })
+                        logger.info("[Lote IB %d/%d] Descargado OK: %s", nro_actual, total_global, nombre_final)
+                        await asyncio.sleep(0.5)
                 except asyncio.CancelledError:
                     raise
                 except Exception as item_err:
@@ -2200,139 +2200,140 @@ async def _descargar_lote_galicia(
                     pct,
                 )
                 try:
-                    btn_aplicar = target_gal.get_by_role("button", name=re.compile(r"^Aplicar$", re.I)).first
-                    filtro_abierto = await esperar_visible(btn_aplicar, timeout_ms=500)
-                    for _ in range(5):
-                        if filtro_abierto:
-                            break
-                        bf = target_gal.get_by_role("button", name="filterOn").first
-                        await bf.wait_for(state="visible", timeout=10000)
-                        try:
-                            await bf.click(timeout=5000)
-                        except Exception:
+                    async with asyncio.timeout(100):
+                        btn_aplicar = target_gal.get_by_role("button", name=re.compile(r"^Aplicar$", re.I)).first
+                        filtro_abierto = await esperar_visible(btn_aplicar, timeout_ms=500)
+                        for _ in range(5):
+                            if filtro_abierto:
+                                break
+                            bf = target_gal.get_by_role("button", name="filterOn").first
+                            await bf.wait_for(state="visible", timeout=10000)
                             try:
-                                await bf.click(force=True, timeout=5000)
+                                await bf.click(timeout=5000)
                             except Exception:
-                                await bf.dispatch_event("click")
-                        if await esperar_visible(btn_aplicar, timeout_ms=4000):
-                            filtro_abierto = True
-                            break
-                        await asyncio.sleep(1.0)
+                                try:
+                                    await bf.click(force=True, timeout=5000)
+                                except Exception:
+                                    await bf.dispatch_event("click")
+                            if await esperar_visible(btn_aplicar, timeout_ms=4000):
+                                filtro_abierto = True
+                                break
+                            await asyncio.sleep(1.0)
 
-                    if not filtro_abierto:
-                        raise Exception("No se pudo abrir el panel de filtros (filterOn).")
+                        if not filtro_abierto:
+                            raise Exception("No se pudo abrir el panel de filtros (filterOn).")
 
-                    cuit_box = target_gal.get_by_role("textbox").nth(2)
-                    if not await esperar_visible(cuit_box, timeout_ms=4000):
-                        cuit_box = await buscar_input_por_etiqueta(target_gal, r"cuit|cuil|documento|beneficiario")
-                    if cuit_box is None:
-                        raise Exception("No se encontró el campo de CUIT en filtros de Galicia.")
+                        cuit_box = target_gal.get_by_role("textbox").nth(2)
+                        if not await esperar_visible(cuit_box, timeout_ms=4000):
+                            cuit_box = await buscar_input_por_etiqueta(target_gal, r"cuit|cuil|documento|beneficiario")
+                        if cuit_box is None:
+                            raise Exception("No se encontró el campo de CUIT en filtros de Galicia.")
 
-                    try:
-                        await cuit_box.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
-                    except Exception:
-                        pass
-                    await cuit_box.fill("", force=True)
-                    await cuit_box.fill(item["cuit_limpio"], force=True)
-                    await asyncio.sleep(0.35)
-
-                    try:
-                        await btn_aplicar.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
-                    except Exception:
-                        pass
-                    try:
-                        await btn_aplicar.click(timeout=5000)
-                    except Exception:
                         try:
-                            await btn_aplicar.evaluate("el => el.click()")
-                        except Exception:
-                            await btn_aplicar.dispatch_event("click")
-
-                    try:
-                        await page.wait_for_load_state("networkidle", timeout=8000)
-                    except Exception:
-                        pass
-                    await asyncio.sleep(1.5)
-
-                    filas_con_menu = []
-                    for _ in range(8):
-                        await verificar_cancelado()
-                        filas = await target_gal.get_by_role("row").all()
-                        filas_con_menu = []
-                        for fila in filas:
-                            try:
-                                btn_m = fila.get_by_label("Button").first
-                                if await btn_m.is_visible():
-                                    txt_f = await fila.inner_text()
-                                    filas_con_menu.append((fila, btn_m, txt_f))
-                            except Exception:
-                                continue
-                        if filas_con_menu:
-                            break
-                        await asyncio.sleep(1.0)
-
-                    if not filas_con_menu:
-                        raise Exception(f"No se encontraron pagos en Galicia para CUIT '{item['cuit_limpio']}'.")
-
-                    def _puntaje(txt: str) -> int:
-                        s = 0
-                        if item["cuit_limpio"] and item["cuit_limpio"] in re.sub(r"\D", "", txt):
-                            s += 2
-                        if item["fecha_base_str"] and item["fecha_base_str"] in txt:
-                            s += 3
-                        elif item["fecha_corta"] and item["fecha_corta"] in txt:
-                            s += 2
-                        if item["importe_norm"] and item["importe_norm"] in txt:
-                            s += 4
-                        return s
-
-                    filas_con_menu.sort(key=lambda it: _puntaje(it[2]), reverse=True)
-                    _, btn_m_el, _ = filas_con_menu[0]
-                    await btn_m_el.scroll_into_view_if_needed()
-                    try:
-                        await btn_m_el.click(timeout=6000)
-                    except Exception:
-                        await btn_m_el.click(force=True, timeout=6000)
-                    await asyncio.sleep(0.4)
-
-                    item_dl = target_gal.get_by_role("menuitem", name=re.compile(r"Descargar comprobante", re.I)).first
-                    await item_dl.wait_for(state="visible", timeout=10000)
-
-                    async with page.expect_download(timeout=45000) as download_info:
-                        await item_dl.click()
-
-                    download = await download_info.value
-                    suggested = download.suggested_filename or f"{item['base_nombre']}.pdf"
-                    ext_orig = os.path.splitext(suggested)[1].lower() or ".pdf"
-
-                    if ext_orig == ".zip":
-                        ruta_tmp_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
-                        await download.save_as(ruta_tmp_zip)
-                        nombre_final, ruta_final = descomprimir_y_limpiar_zip(
-                            ruta_tmp_zip, CARPETA_COMPROBANTES, item["base_nombre"]
-                        )
-                    else:
-                        ruta_tmp = os.path.join(CARPETA_COMPROBANTES, f".tmp_{int(time.time())}_{idx_local}{ext_orig}")
-                        await download.save_as(ruta_tmp)
-                        with open(ruta_tmp, "rb") as f:
-                            contenido = f.read()
-                        try:
-                            os.remove(ruta_tmp)
+                            await cuit_box.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
                         except Exception:
                             pass
-                        ruta_final = os.path.abspath(
-                            escribir_archivo_seguro(CARPETA_COMPROBANTES, item["base_nombre"], ext_orig, contenido)
-                        )
-                        nombre_final = os.path.basename(ruta_final)
+                        await cuit_box.fill("", force=True)
+                        await cuit_box.fill(item["cuit_limpio"], force=True)
+                        await asyncio.sleep(0.35)
 
-                    descargados.append({
-                        "beneficiario": item["proveedor_limpio"],
-                        "banco": "Galicia",
-                        "nombre_archivo": nombre_final,
-                        "ruta_completa": ruta_final,
-                    })
-                    logger.info("[Lote GAL %d/%d] Descargado OK: %s", nro_actual, total_global, nombre_final)
-                    await asyncio.sleep(0.6)
+                        try:
+                            await btn_aplicar.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+                        except Exception:
+                            pass
+                        try:
+                            await btn_aplicar.click(timeout=5000)
+                        except Exception:
+                            try:
+                                await btn_aplicar.evaluate("el => el.click()")
+                            except Exception:
+                                await btn_aplicar.dispatch_event("click")
+
+                        try:
+                            await page.wait_for_load_state("networkidle", timeout=8000)
+                        except Exception:
+                            pass
+                        await asyncio.sleep(1.5)
+
+                        filas_con_menu = []
+                        for _ in range(8):
+                            await verificar_cancelado()
+                            filas = await target_gal.get_by_role("row").all()
+                            filas_con_menu = []
+                            for fila in filas:
+                                try:
+                                    btn_m = fila.get_by_label("Button").first
+                                    if await btn_m.is_visible():
+                                        txt_f = await fila.inner_text()
+                                        filas_con_menu.append((fila, btn_m, txt_f))
+                                except Exception:
+                                    continue
+                            if filas_con_menu:
+                                break
+                            await asyncio.sleep(1.0)
+
+                        if not filas_con_menu:
+                            raise Exception(f"No se encontraron pagos en Galicia para CUIT '{item['cuit_limpio']}'.")
+
+                        def _puntaje(txt: str) -> int:
+                            s = 0
+                            if item["cuit_limpio"] and item["cuit_limpio"] in re.sub(r"\D", "", txt):
+                                s += 2
+                            if item["fecha_base_str"] and item["fecha_base_str"] in txt:
+                                s += 3
+                            elif item["fecha_corta"] and item["fecha_corta"] in txt:
+                                s += 2
+                            if item["importe_norm"] and item["importe_norm"] in txt:
+                                s += 4
+                            return s
+
+                        filas_con_menu.sort(key=lambda it: _puntaje(it[2]), reverse=True)
+                        _, btn_m_el, _ = filas_con_menu[0]
+                        await btn_m_el.scroll_into_view_if_needed()
+                        try:
+                            await btn_m_el.click(timeout=6000)
+                        except Exception:
+                            await btn_m_el.click(force=True, timeout=6000)
+                        await asyncio.sleep(0.4)
+
+                        item_dl = target_gal.get_by_role("menuitem", name=re.compile(r"Descargar comprobante", re.I)).first
+                        await item_dl.wait_for(state="visible", timeout=10000)
+
+                        async with page.expect_download(timeout=45000) as download_info:
+                            await item_dl.click()
+
+                        download = await download_info.value
+                        suggested = download.suggested_filename or f"{item['base_nombre']}.pdf"
+                        ext_orig = os.path.splitext(suggested)[1].lower() or ".pdf"
+
+                        if ext_orig == ".zip":
+                            ruta_tmp_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
+                            await download.save_as(ruta_tmp_zip)
+                            nombre_final, ruta_final = descomprimir_y_limpiar_zip(
+                                ruta_tmp_zip, CARPETA_COMPROBANTES, item["base_nombre"]
+                            )
+                        else:
+                            ruta_tmp = os.path.join(CARPETA_COMPROBANTES, f".tmp_{int(time.time())}_{idx_local}{ext_orig}")
+                            await download.save_as(ruta_tmp)
+                            with open(ruta_tmp, "rb") as f:
+                                contenido = f.read()
+                            try:
+                                os.remove(ruta_tmp)
+                            except Exception:
+                                pass
+                            ruta_final = os.path.abspath(
+                                escribir_archivo_seguro(CARPETA_COMPROBANTES, item["base_nombre"], ext_orig, contenido)
+                            )
+                            nombre_final = os.path.basename(ruta_final)
+
+                        descargados.append({
+                            "beneficiario": item["proveedor_limpio"],
+                            "banco": "Galicia",
+                            "nombre_archivo": nombre_final,
+                            "ruta_completa": ruta_final,
+                        })
+                        logger.info("[Lote GAL %d/%d] Descargado OK: %s", nro_actual, total_global, nombre_final)
+                        await asyncio.sleep(0.6)
                 except asyncio.CancelledError:
                     raise
                 except Exception as item_err:
