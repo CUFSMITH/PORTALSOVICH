@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.15-3"
+BOT_VERSION = "2026.12.15-4"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -34,6 +34,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(BASE_DIR, "bot_log.txt")
 PERFIL_EDGE = os.path.join(BASE_DIR, "perfil_edge_interbanking")
 CARPETA_COMPROBANTES = os.path.join(BASE_DIR, "comprobantes")
+CARPETA_DESCARGAS_TMP = os.path.join(BASE_DIR, "_tmp_descargas")
+os.makedirs(CARPETA_DESCARGAS_TMP, exist_ok=True)
+for _f in os.listdir(CARPETA_DESCARGAS_TMP):
+    try:
+        os.remove(os.path.join(CARPETA_DESCARGAS_TMP, _f))
+    except Exception:
+        pass
 SCREENSHOT_ERROR = os.path.join(BASE_DIR, "ultimo_error.png")
 SALDOS_CACHE_FILE = os.path.join(BASE_DIR, "saldos_cache.json")
 os.makedirs(CARPETA_COMPROBANTES, exist_ok=True)
@@ -997,7 +1004,7 @@ class GestorSesionesBancarias:
                 user_agent=USER_AGENT_EDGE,
                 viewport=viewport,
                 accept_downloads=True,
-                downloads_path=CARPETA_COMPROBANTES,
+                downloads_path=CARPETA_DESCARGAS_TMP,
                 args=["--disable-blink-features=AutomationControlled"],
             )
         except Exception as err_edge:
@@ -1009,7 +1016,7 @@ class GestorSesionesBancarias:
                 user_agent=USER_AGENT_EDGE,
                 viewport=viewport,
                 accept_downloads=True,
-                downloads_path=CARPETA_COMPROBANTES,
+                downloads_path=CARPETA_DESCARGAS_TMP,
                 args=["--disable-blink-features=AutomationControlled"],
             )
         ctx.set_default_timeout(15000)
@@ -1493,6 +1500,10 @@ async def descargar_comprobante_galicia(
                 if ext_orig == ".zip":
                     ruta_tmp_zip = os.path.join(CARPETA_COMPROBANTES, f"{base_nombre}.zip")
                     await download.save_as(ruta_tmp_zip)
+                    try:
+                        await download.delete()
+                    except Exception:
+                        pass
                     actualizar_estado("Descomprimiendo comprobante y limpiando ZIP...", 95)
                     nombre_final_mostrar, ruta_final_extraida = descomprimir_y_limpiar_zip(
                         ruta_tmp_zip, CARPETA_COMPROBANTES, base_nombre
@@ -1500,6 +1511,10 @@ async def descargar_comprobante_galicia(
                 else:
                     ruta_tmp = os.path.join(CARPETA_COMPROBANTES, f".tmp_{int(time.time())}{ext_orig}")
                     await download.save_as(ruta_tmp)
+                    try:
+                        await download.delete()
+                    except Exception:
+                        pass
                     with open(ruta_tmp, "rb") as f:
                         contenido = f.read()
                     try:
@@ -1737,6 +1752,10 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                             await boton_descarga.click(force=True)
                         download = await download_info.value
                         await download.save_as(ruta_final_zip)
+                        try:
+                            await download.delete()
+                        except Exception:
+                            pass
                     except asyncio.CancelledError:
                         raise
                     except Exception as dl_err:
@@ -2009,6 +2028,10 @@ async def _descargar_lote_interbanking(
                                 await boton_descarga.click(force=True)
                             download = await download_info.value
                             await download.save_as(ruta_final_zip)
+                            try:
+                                await download.delete()
+                            except Exception:
+                                pass
                         except asyncio.CancelledError:
                             raise
                         except Exception:
@@ -2309,12 +2332,20 @@ async def _descargar_lote_galicia(
                         if ext_orig == ".zip":
                             ruta_tmp_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
                             await download.save_as(ruta_tmp_zip)
+                            try:
+                                await download.delete()
+                            except Exception:
+                                pass
                             nombre_final, ruta_final = descomprimir_y_limpiar_zip(
                                 ruta_tmp_zip, CARPETA_COMPROBANTES, item["base_nombre"]
                             )
                         else:
                             ruta_tmp = os.path.join(CARPETA_COMPROBANTES, f".tmp_{int(time.time())}_{idx_local}{ext_orig}")
                             await download.save_as(ruta_tmp)
+                            try:
+                                await download.delete()
+                            except Exception:
+                                pass
                             with open(ruta_tmp, "rb") as f:
                                 contenido = f.read()
                             try:
