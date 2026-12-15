@@ -3152,6 +3152,24 @@
       }, 450);
     }
 
+    async function fetchBotConDesbloqueo409(url, options) {
+      let resp = await fetch(url, options);
+      if (resp.status === 409) {
+        const cancelarYSeguir = confirm(
+          "⚠️ El bot todavía tiene una tarea anterior en curso (o quedó trabada).\n\n" +
+          "¿Querés cancelarla ahora mismo y arrancar esta operación?"
+        );
+        if (cancelarYSeguir) {
+          try {
+            await fetch("http://127.0.0.1:5000/cancelar-proceso", { method: "POST" });
+          } catch (_) {}
+          await new Promise(r => setTimeout(r, 650));
+          resp = await fetch(url, options);
+        }
+      }
+      return resp;
+    }
+
     async function dispararDescargaComprobante(btnElement, lote, fecha, cuit, beneficiario, cuenta = '', importe = '', banco = 'interbanking') {
       const textoOriginal = btnElement.innerHTML;
       btnElement.innerHTML = '⏳';
@@ -3161,7 +3179,7 @@
       iniciarModalProgreso(labelBanco);
 
       try {
-        const respuesta = await fetch("http://127.0.0.1:5000/descargar-comprobante", {
+        const respuesta = await fetchBotConDesbloqueo409("http://127.0.0.1:5000/descargar-comprobante", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ lote, fecha, cuit, beneficiario, cuenta, importe, banco })
@@ -3465,7 +3483,7 @@
       iniciarModalProgreso(`Descarga múltiple (${payloadPagos.length} comprobante${payloadPagos.length === 1 ? '' : 's'})`);
 
       try {
-        const resp = await fetch('http://127.0.0.1:5000/descargar-comprobantes-lote', {
+        const resp = await fetchBotConDesbloqueo409('http://127.0.0.1:5000/descargar-comprobantes-lote', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ pagos: payloadPagos })
