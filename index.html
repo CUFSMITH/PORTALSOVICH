@@ -1496,7 +1496,7 @@
     function mapearPagoParaSupabase(item) {
       return {
         id: String(item.id),
-        user_id: supabaseUser.id,
+        user_id: item.user_id || supabaseUser.id,
         fecha: String(item.fecha || ''),
         lote: String(item.lote || ''),
         cuit: String(item.cuit || ''),
@@ -1627,7 +1627,33 @@
 
     let ultimoRefreshHistorialTs = 0;
 
+    const usuariosPortalNombres = {};
+    let usuarioPortalRegistrado = false;
+
+    function nombreVisibleUsuario(uid) {
+      if (supabaseUser && String(uid) === String(supabaseUser.id)) return obtenerNombreCortoUsuarioActual().replace(/^./, c => c.toUpperCase()) + ' (vos)';
+      const n = usuariosPortalNombres[String(uid)];
+      return n ? n.replace(/^./, c => c.toUpperCase()) : '';
+    }
+
+    async function registrarUsuarioPortalEnNube() {
+      if (usuarioPortalRegistrado || !supabaseClient || !supabaseUser) return;
+      usuarioPortalRegistrado = true;
+      const nombre = obtenerNombreCortoUsuarioActual();
+      usuariosPortalNombres[String(supabaseUser.id)] = nombre;
+      try {
+        await supabaseClient.from('historial_pagos').upsert([{
+          id: '__SISTEMA_USUARIO_' + supabaseUser.id + '__',
+          user_id: supabaseUser.id,
+          fecha: '', lote: 'USUARIO', cuit: '', beneficiario: nombre,
+          importe: '0,00', cbu: '', cuenta: 'SYS',
+          updated_at: new Date().toISOString()
+        }], { onConflict: 'id' });
+      } catch (e) { usuarioPortalRegistrado = false; }
+    }
+
     async function traerTodoHistorialCompartido() {
+      registrarUsuarioPortalEnNube();
       let todosPagos = [];
       let filaAvisoDetectada = null;
       let desde = 0;
@@ -1635,13 +1661,16 @@
       while (true) {
         const { data, error } = await supabaseClient
           .from('historial_pagos')
-          .select('id, fecha, lote, cuit, beneficiario, importe, cbu, cuenta')
+          .select('id, fecha, lote, cuit, beneficiario, importe, cbu, cuenta, user_id, updated_at')
           .range(desde, desde + pageSize - 1);
         if (error) throw error;
         if (!data || data.length === 0) break;
         data.forEach(row => {
           const idStr = String(row.id || '');
           if (idStr.startsWith('__SISTEMA_')) {
+            if (idStr.startsWith('__SISTEMA_USUARIO_') && row.user_id) {
+              usuariosPortalNombres[String(row.user_id)] = row.beneficiario || '';
+            }
             if (idStr === '__SISTEMA_AVISO_AUTORIZAR_PROV__' && row.lote === 'PENDIENTE') {
               filaAvisoDetectada = row;
             }
@@ -1672,7 +1701,9 @@
           beneficiario: row.beneficiario || '',
           importe: row.importe || '0,00',
           cbu: row.cbu || '',
-          cuenta: row.cuenta || 'S/D'
+          cuenta: row.cuenta || 'S/D',
+          user_id: row.user_id || '',
+          updated_at: row.updated_at || ''
         }));
         guardarSoloLocalStorage();
         renderHistorial();
@@ -1724,7 +1755,9 @@
           beneficiario: row.beneficiario || '',
           importe: row.importe || '0,00',
           cbu: row.cbu || '',
-          cuenta: row.cuenta || 'S/D'
+          cuenta: row.cuenta || 'S/D',
+          user_id: row.user_id || '',
+          updated_at: row.updated_at || ''
         }));
 
         if (estadoNube) {
@@ -2689,7 +2722,8 @@
               beneficiario: d.n1 || '',
               importe: impHistorial,
               cbu: d.cbu || '',
-              cuenta: ultimaCuenta || 'S/D'
+              cuenta: ultimaCuenta || 'S/D',
+              user_id: supabaseUser ? supabaseUser.id : ''
             };
             historialPagos.push(nuevoPago);
             nuevosAgregados.push(nuevoPago);
@@ -3637,7 +3671,7 @@
             <td class="font-bold" ${inlineBg}>${escapeHtml(item.fecha)}</td>
             <td class="font-bold text-blue-900" ${inlineBg}>${escapeHtml(item.lote)}</td>
             <td ${inlineBg}>${escapeHtml(item.cuit)}</td>
-            <td ${inlineBg}>${escapeHtml(item.beneficiario)}</td>
+            <td ${inlineBg} class="cursor-pointer hover:underline text-blue-800 font-semibold" title="Ver detalle del pago" onclick="abrirDetallePagoHistorial('${idEscaped}')">${escapeHtml(item.beneficiario)}</td>
             <td class="col-right font-bold text-green-700" ${inlineBg}>${escapeHtml(displayImporte)}</td>
             <td class="text-[9px] text-gray-600" ${inlineBg}>${escapeHtml(item.cbu)}</td>
             <td class="text-center font-bold" ${inlineBg}>${escapeHtml(item.cuenta)}</td>
@@ -3651,6 +3685,29 @@
       }).join('');
 
       actualizarBarraSeleccionHistorial(filtrados);
+    }
+
+    function abrirDetallePagoHistorial(id) {
+      const it = historialPagos.find(x => String(x.id) === String(id));
+      if (!it) return;
+      const quien = it.user_id ? (nombreVisibleUsuario(it.user_id) || 'Compañero (usuario no identificado)') : 'Sin datos (registro anterior)';
+      let cuando = '';
+      if (it.updated_at) { const d = new Date(it.updated_at); if (!isNaN(d)) cuando = d.toLocaleString('es-AR'); }
+      const imp = String(it.importe || '').startsWith('US$') ? it.importe : '$' + (it.importe || '');
+      const fila = (k, v) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid #e5e7eb;"><span style="color:#6b7280">${k}</span><b style="text-align:right">${escapeHtml(String(v || '-'))}</b></div>`;
+      let ov = document.getElementById('modalDetallePagoHist');
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'modalDetallePagoHist';
+        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;';
+        ov.onclick = e => { if (e.target === ov) ov.remove(); };
+        document.body.appendChild(ov);
+      }
+      ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:16px 18px;width:360px;max-width:92vw;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)">
+        <div style="font-weight:800;font-size:14px;color:#1e3a8a;margin-bottom:8px">📄 Detalle del pago</div>
+        ${fila('Beneficiario', it.beneficiario)}${fila('Importe', imp)}${fila('Fecha', it.fecha)}${fila('Lote', it.lote)}${fila('CUIT', it.cuit)}${fila('Cuenta', it.cuenta)}
+        ${fila('👤 Cargado por', quien)}${cuando ? fila('Última modificación', cuando) : ''}
+        <div style="text-align:right;margin-top:12px"><button onclick="document.getElementById('modalDetallePagoHist').remove()" style="padding:5px 14px;border-radius:6px;background:#1e40af;color:#fff;font-weight:700">Cerrar</button></div></div>`;
     }
 
     function limpiarFiltrosHistorial() {
