@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.15-5"
+BOT_VERSION = "2026.12.15-6"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1192,7 +1192,13 @@ def _odoo_probar_conexion(cfg: dict) -> dict:
     try:
         uid = common.authenticate(db, usuario, api_key, {})
     except Exception as e:
-        return {"ok": False, "error": f"Error de autenticación (base '{db}'): {e}"}
+        txt = str(e)
+        if "does not exist" in txt or "Missing database" in txt or "KeyError" in txt:
+            return {"ok": False, "error": (
+                f"La base de datos '{db}' no existe. En Odoo el nombre de la base no siempre coincide con el subdominio: "
+                "completá el campo 'Base de datos' con el nombre correcto (se ve en odoo.com/my/databases o en tu mail de alta de Odoo)."
+            )}
+        return {"ok": False, "error": f"Error de autenticación (base '{db}'): {txt[-200:]}"}
     if not uid:
         return {"ok": False, "error": f"Usuario o API key incorrectos (base '{db}')."}
     nombre = usuario
