@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.15-1"
+BOT_VERSION = "2026.12.15-2"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -186,6 +186,81 @@ estado_global = {
 }
 
 proceso_lock = asyncio.Lock()
+tarea_activa: Optional[asyncio.Task] = None
+tarea_activa_inicio: float = 0.0
+
+
+def registrar_inicio_tarea_activa() -> None:
+    global tarea_activa, tarea_activa_inicio
+    tarea_activa = asyncio.current_task()
+    tarea_activa_inicio = time.time()
+
+
+def limpiar_tarea_activa() -> None:
+    global tarea_activa, tarea_activa_inicio
+    if tarea_activa is asyncio.current_task():
+        tarea_activa = None
+        tarea_activa_inicio = 0.0
+
+
+async def _abortar_tarea_activa(motivo: str = "Cancelación solicitada") -> bool:
+    """Interrumpe de inmediato cualquier await de Playwright de la tarea en curso y libera proceso_lock."""
+    global tarea_activa, estado_global
+    estado_global["cancelar_proceso"] = True
+    estado_global["solicitando_token"] = False
+    estado_global["token_ingresado"] = None
+    estado_global["estado_texto"] = motivo
+    t = tarea_activa
+    if t is not None and not t.done():
+        t.cancel()
+        for _ in range(25):
+            if not proceso_lock.locked() or t.done():
+                break
+            await asyncio.sleep(0.08)
+        return True
+    return False
+
+
+async def asegurar_bot_libre(mensaje_ocupado: str, forzar: bool = False) -> None:
+    """
+    Si el lock quedó retenido por una tarea ya cancelada, colgada (>130s) o si se pidió forzar,
+    la aborta automáticamente en vez de bloquear al usuario con HTTP 409.
+    """
+    if not proceso_lock.locked():
+        return
+    colgada = tarea_activa_inicio > 0 and (time.time() - tarea_activa_inicio) > 130.0
+    if forzar or estado_global.get("cancelar_proceso") or colgada or (tarea_activa is not None and tarea_activa.done()):
+        logger.warning(
+            "Liberando tarea previa bloqueada (forzar=%s, cancelada=%s, colgada=%s)...",
+            forzar,
+            estado_global.get("cancelar_proceso"),
+            colgada,
+        )
+        await _abortar_tarea_activa("Liberando tarea anterior...")
+        if proceso_lock.locked() and "gestor_sesiones" in globals():
+            try:
+                await gestor_sesiones.cerrar_solo_contextos_fondo()
+            except Exception:
+                pass
+            await asyncio.sleep(0.3)
+    if proceso_lock.locked():
+        raise HTTPException(status_code=409, detail=mensaje_ocupado)
+
+
+async def navegar_rapido(page, url: str, timeout_ms: int = 35000) -> None:
+    """
+    Navega usando wait_until='domcontentloaded' para no quedarse colgado 60s esperando
+    scripts analíticos o sub-frames lentos de Interbanking / Galicia.
+    """
+    try:
+        await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+    except asyncio.CancelledError:
+        raise
+    except Exception as nav_exc:
+        if "timeout" in str(nav_exc).lower():
+            logger.warning("goto domcontentloaded tardó >%dms en %s; continuando inspección DOM.", timeout_ms, url[:65])
+        else:
+            raise
 
 
 def actualizar_estado(texto: str, progreso: Optional[int] = None) -> None:
@@ -705,17 +780,49 @@ async def manejar_pantalla_seguridad_o_login(page, token_ya_enviado: bool = Fals
 
 
 async def obtener_contexto_formulario(page):
-    await page.wait_for_load_state("domcontentloaded")
-    await asyncio.sleep(1.2)
-    if await page.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
-        return page
-    for frame in page.frames:
+    for ctx in [page] + list(page.frames):
         try:
-            if await frame.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
-                return frame
+            if await ctx.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                return ctx
         except Exception:
             continue
     return page
+
+
+async def esperar_formulario_sib1(page, timeout_seg: float = 10.0) -> tuple:
+    """
+    Espera activamente hasta timeout_seg a que cargue el frame interno de SIB1 con filtro.cuitCuentaCredito,
+    o corta de inmediato si detecta pantalla de login / 'Ingresar Nuevamente'.
+    Devuelve ('listo', frame) | ('login', page) | ('timeout', page).
+    """
+    inicio = time.time()
+    while time.time() - inicio < timeout_seg:
+        await verificar_cancelado()
+        for ctx in [page] + list(page.frames):
+            try:
+                if await ctx.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                    return "listo", ctx
+            except Exception:
+                pass
+            try:
+                if await ctx.locator("a.buttonOK").first.is_visible():
+                    return "login", page
+            except Exception:
+                pass
+            try:
+                if await ctx.get_by_role("link", name=re.compile(r"Ingresar Nuevamente", re.I)).first.is_visible():
+                    return "login", page
+            except Exception:
+                pass
+
+        url_low = (page.url or "").lower()
+        if "cas/logout" in url_low or "www.interbanking.com.ar" in url_low:
+            return "login", page
+        if await esta_en_pantalla_login_credenciales(page) or (await buscar_campo_token(page) is not None):
+            return "login", page
+
+        await asyncio.sleep(0.35)
+    return "timeout", page
 
 
 async def aplicar_fechas_en_formulario(target, fecha_desde: str, fecha_hasta: str) -> int:
@@ -905,6 +1012,8 @@ class GestorSesionesBancarias:
                 downloads_path=CARPETA_COMPROBANTES,
                 args=["--disable-blink-features=AutomationControlled"],
             )
+        ctx.set_default_timeout(15000)
+        ctx.set_default_navigation_timeout(35000)
         main_page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         for extra in list(ctx.pages):
             if extra != main_page:
@@ -1051,13 +1160,16 @@ def enviar_token(body: TokenSubmitRequest):
 
 
 @app.post("/cancelar-proceso")
-def cancelar_proceso_api():
-    global estado_global
-    estado_global["cancelar_proceso"] = True
-    estado_global["solicitando_token"] = False
-    estado_global["token_ingresado"] = None
-    estado_global["estado_texto"] = "Cancelando proceso..."
-    return {"success": True, "message": "Cancelación solicitada"}
+async def cancelar_proceso_api():
+    cancelada = await _abortar_tarea_activa("Cancelando proceso...")
+    if proceso_lock.locked():
+        try:
+            await gestor_sesiones.cerrar_solo_contextos_fondo()
+        except Exception:
+            pass
+        await asyncio.sleep(0.2)
+    estado_global["proceso_activo"] = proceso_lock.locked()
+    return {"success": True, "cancelada": cancelada, "libre": not proceso_lock.locked(), "message": "Cancelación ejecutada"}
 
 
 def es_pago_galicia(datos: ComprobanteRequest) -> bool:
@@ -1113,102 +1225,111 @@ async def descargar_comprobante_galicia(
             )
             try:
                 await verificar_cancelado()
-                actualizar_estado("Conectando con Banco Galicia Empresas...", 25)
-                # Entrar siempre por la portada de Galicia (evita pantalla gris en blanco del micro-frontend)
-                await page.goto(URL_GALICIA_BASE, timeout=60000)
-                await page.wait_for_load_state("domcontentloaded")
-
-                inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
-                inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
-                menu_pagos = page.get_by_test_id("handPayment").get_by_text("Pagos").first
-
-                # Esperar a que cargue o bien el login o bien el menú principal (hasta 25s)
-                pantalla_login = False
-                ya_logueado = False
-                inicio_espera = time.time()
-                while time.time() - inicio_espera < 25:
-                    await verificar_cancelado()
-                    if await inp_usuario_gal.is_visible():
-                        pantalla_login = True
-                        break
-                    if await menu_pagos.is_visible():
-                        ya_logueado = True
-                        break
-                    await asyncio.sleep(0.4)
-
-                # 1. Login en Galicia Empresas si mostró Usuario + Clave
-                if pantalla_login:
-                    actualizar_estado("Iniciando sesión en Banco Galicia...", 35)
-                    await inp_usuario_gal.click()
-                    await inp_usuario_gal.fill(GALICIA_USUARIO)
-                    await inp_clave_gal.click()
-                    await inp_clave_gal.fill(GALICIA_PASSWORD)
-                    await inp_clave_gal.press("Enter")
-
-                    actualizar_estado("Validando acceso en Banco Galicia...", 45)
-                    try:
-                        await inp_clave_gal.wait_for(state="hidden", timeout=15000)
-                    except Exception:
-                        await hacer_clic_boton_ingreso(page)
-                        await asyncio.sleep(3)
-
-                    await asyncio.sleep(1.5)
-
-                    # Por si Galicia llegara a pedir Token
-                    campo_tok_gal = await buscar_campo_token(page)
-                    if campo_tok_gal is not None:
-                        await esperar_y_completar_token(page, campo_tok_gal)
-                        clic_ok = await hacer_clic_boton_ingreso(page)
-                        if not clic_ok and not isinstance(campo_tok_gal, list):
-                            await campo_tok_gal.press("Enter")
-                        await esperar_salida_pantalla_login(page, campo_tok_gal, timeout_ms=15000)
-
-                    ya_logueado = await esperar_visible(menu_pagos, timeout_ms=25000)
-
-                if not ya_logueado and not await esperar_visible(menu_pagos, timeout_ms=10000):
-                    try:
-                        await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
-                    except Exception:
-                        pass
-                    raise Exception(
-                        f"No se pudo completar el inicio de sesión en Banco Galicia. "
-                        f"URL actual: {page.url}. Revisá ultimo_error.png y bot_log.txt."
-                    )
-
-                await verificar_cancelado()
-                actualizar_estado("Accediendo a Pagos Masivos → Consultar pagos...", 60)
-
-                # 2. Navegar igual que el usuario: Pagos → Pagos masivos → Consultar pagos
-                try:
-                    await menu_pagos.click(timeout=15000)
-                    item_pagos_masivos = page.locator("div").filter(has_text=re.compile(r"^Pagos masivos$")).first
-                    await item_pagos_masivos.wait_for(state="visible", timeout=15000)
-                    await item_pagos_masivos.click(timeout=15000)
-
-                    heading_consultar = page.get_by_role("heading", name=re.compile(r"Consultar pagos", re.I)).first
-                    await heading_consultar.wait_for(state="visible", timeout=15000)
-                    await heading_consultar.click(timeout=15000)
-                except Exception as nav_err:
-                    logger.warning("Navegación por menú Galicia falló (%s). Probando URL directa...", nav_err)
-                    await page.goto(URL_GALICIA_HISTORIAL_PAGOS, timeout=60000)
-                    await page.wait_for_load_state("domcontentloaded")
-
-                # Esperar activamente hasta 30s a que aparezca el botón filterOn (en page o en algún iframe)
                 target_gal = None
-                inicio_filtro = time.time()
-                while time.time() - inicio_filtro < 30:
-                    await verificar_cancelado()
-                    for ctx_frame in [page] + list(page.frames):
+                for ctx_prev in [page] + list(page.frames):
+                    try:
+                        if await ctx_prev.get_by_role("button", name="filterOn").first.is_visible():
+                            target_gal = ctx_prev
+                            logger.info("Galicia: pantalla Consultar pagos ya abierta, reutilizando directo.")
+                            break
+                    except Exception:
+                        continue
+
+                if target_gal is None:
+                    actualizar_estado("Conectando con Banco Galicia Empresas...", 25)
+                    # Entrar siempre por la portada de Galicia (evita pantalla gris en blanco del micro-frontend)
+                    await navegar_rapido(page, URL_GALICIA_BASE, timeout_ms=35000)
+
+                    inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
+                    inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
+                    menu_pagos = page.get_by_test_id("handPayment").get_by_text("Pagos").first
+
+                    # Esperar a que cargue o bien el login o bien el menú principal (hasta 25s)
+                    pantalla_login = False
+                    ya_logueado = False
+                    inicio_espera = time.time()
+                    while time.time() - inicio_espera < 25:
+                        await verificar_cancelado()
+                        if await inp_usuario_gal.is_visible():
+                            pantalla_login = True
+                            break
+                        if await menu_pagos.is_visible():
+                            ya_logueado = True
+                            break
+                        await asyncio.sleep(0.4)
+
+                    # 1. Login en Galicia Empresas si mostró Usuario + Clave
+                    if pantalla_login:
+                        actualizar_estado("Iniciando sesión en Banco Galicia...", 35)
+                        await inp_usuario_gal.click()
+                        await inp_usuario_gal.fill(GALICIA_USUARIO)
+                        await inp_clave_gal.click()
+                        await inp_clave_gal.fill(GALICIA_PASSWORD)
+                        await inp_clave_gal.press("Enter")
+
+                        actualizar_estado("Validando acceso en Banco Galicia...", 45)
                         try:
-                            cand = ctx_frame.get_by_role("button", name="filterOn").first
-                            if await cand.is_visible():
-                                target_gal = ctx_frame
-                                break
+                            await inp_clave_gal.wait_for(state="hidden", timeout=15000)
                         except Exception:
-                            continue
-                    if target_gal is not None:
-                        break
-                    await asyncio.sleep(0.5)
+                            await hacer_clic_boton_ingreso(page)
+                            await asyncio.sleep(3)
+
+                        await asyncio.sleep(1.5)
+
+                        # Por si Galicia llegara a pedir Token
+                        campo_tok_gal = await buscar_campo_token(page)
+                        if campo_tok_gal is not None:
+                            await esperar_y_completar_token(page, campo_tok_gal)
+                            clic_ok = await hacer_clic_boton_ingreso(page)
+                            if not clic_ok and not isinstance(campo_tok_gal, list):
+                                await campo_tok_gal.press("Enter")
+                            await esperar_salida_pantalla_login(page, campo_tok_gal, timeout_ms=15000)
+
+                        ya_logueado = await esperar_visible(menu_pagos, timeout_ms=25000)
+
+                    if not ya_logueado and not await esperar_visible(menu_pagos, timeout_ms=10000):
+                        try:
+                            await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                        except Exception:
+                            pass
+                        raise Exception(
+                            f"No se pudo completar el inicio de sesión en Banco Galicia. "
+                            f"URL actual: {page.url}. Revisá ultimo_error.png y bot_log.txt."
+                        )
+
+                    await verificar_cancelado()
+                    actualizar_estado("Accediendo a Pagos Masivos → Consultar pagos...", 60)
+
+                    # 2. Navegar igual que el usuario (sin colapsar Pagos si ya estaba desplegado)
+                    try:
+                        item_pagos_masivos = page.locator("div").filter(has_text=re.compile(r"^Pagos masivos$")).first
+                        if not await esperar_visible(item_pagos_masivos, timeout_ms=600):
+                            await menu_pagos.click(timeout=12000)
+                            await item_pagos_masivos.wait_for(state="visible", timeout=12000)
+                        await item_pagos_masivos.click(timeout=12000)
+
+                        heading_consultar = page.get_by_role("heading", name=re.compile(r"Consultar pagos", re.I)).first
+                        await heading_consultar.wait_for(state="visible", timeout=12000)
+                        await heading_consultar.click(timeout=12000)
+                    except Exception as nav_err:
+                        logger.warning("Navegación por menú Galicia falló (%s). Probando URL directa...", nav_err)
+                        await navegar_rapido(page, URL_GALICIA_HISTORIAL_PAGOS, timeout_ms=35000)
+
+                    # Esperar activamente hasta 25s a que aparezca el botón filterOn (en page o en algún iframe)
+                    inicio_filtro = time.time()
+                    while time.time() - inicio_filtro < 25:
+                        await verificar_cancelado()
+                        for ctx_frame in [page] + list(page.frames):
+                            try:
+                                cand = ctx_frame.get_by_role("button", name="filterOn").first
+                                if await cand.is_visible():
+                                    target_gal = ctx_frame
+                                    break
+                            except Exception:
+                                continue
+                        if target_gal is not None:
+                            break
+                        await asyncio.sleep(0.45)
 
                 if target_gal is None:
                     logger.error(
@@ -1424,13 +1545,12 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
             detail="Faltan credenciales en el archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
         )
 
-    if proceso_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="Ya hay una descarga de comprobante en curso. Esperá a que termine o cancelala primero.",
-        )
+    await asegurar_bot_libre(
+        "Ya hay una descarga de comprobante en curso. Esperá a que termine o cancelala primero."
+    )
 
     async with proceso_lock:
+        registrar_inicio_tarea_activa()
         estado_global["cancelar_proceso"] = False
         estado_global["proceso_activo"] = True
         estado_global["solicitando_token"] = False
@@ -1458,6 +1578,7 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                     datos, lote_limpio, cuit_limpio, proveedor_limpio, fecha_base_str
                 )
             finally:
+                limpiar_tarea_activa()
                 estado_global["proceso_activo"] = False
                 estado_global["solicitando_token"] = False
                 estado_global["token_ingresado"] = None
@@ -1509,14 +1630,20 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                     for intento in range(1, 4):
                         await verificar_cancelado()
 
-                        # En el intento 1, probar salto directo a SIB1 aprovechando la sesión activa
+                        # En el intento 1, si ya estaba abierto el formulario o entra directo por SSO, no pasar por URL_LOGIN
                         if intento == 1:
+                            est_actual, frm_actual = await esperar_formulario_sib1(page, timeout_seg=0.5)
+                            if est_actual == "listo":
+                                target = frm_actual
+                                conectado = True
+                                logger.info("Formulario SIB1 ya estaba abierto, reutilizando directo.")
+                                break
+
                             actualizar_estado("Verificando sesión activa en Interbanking (SIB1)...", 24)
-                            await page.goto(URL_DESTINO_SIB1, timeout=60000)
-                            await page.wait_for_load_state("domcontentloaded")
-                            await asyncio.sleep(1.6)
-                            target = await obtener_contexto_formulario(page)
-                            if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                            await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                            est_sib, frm_sib = await esperar_formulario_sib1(page, timeout_seg=9.5)
+                            if est_sib == "listo":
+                                target = frm_sib
                                 conectado = True
                                 logger.info("Sesión SIB1 activa reutilizada al instante (sin reloguear).")
                                 break
@@ -1524,7 +1651,6 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                         actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 20 + intento * 8)
 
                         if intento >= 2:
-                            # Si el intento 1 falló, limpiar posible sessionStorage/cookie vencida para forzar login limpio
                             try:
                                 await page.evaluate("try { sessionStorage.clear(); localStorage.clear(); } catch(e) {}")
                             except Exception:
@@ -1540,7 +1666,7 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                             "auth.interbanking.com.ar" not in url_low
                             and not await page.locator("a.buttonOK").first.is_visible()
                         ):
-                            await page.goto(URL_LOGIN, timeout=60000)
+                            await navegar_rapido(page, URL_LOGIN, timeout_ms=35000)
                             est_web = await _esperar_estado_web_interbanking(page, timeout_seg=8.0)
                         else:
                             est_web = "login"
@@ -1550,20 +1676,17 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                             await verificar_cancelado()
 
                         actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 60)
-                        await page.goto(URL_DESTINO_SIB1, timeout=60000)
-                        await page.wait_for_load_state("domcontentloaded")
-                        await asyncio.sleep(2.2)
+                        await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                        est_sib2, frm_sib2 = await esperar_formulario_sib1(page, timeout_seg=10.0)
+                        if est_sib2 == "listo":
+                            target = frm_sib2
+                            conectado = True
+                            break
 
                         if await page.locator("a.buttonOK").first.is_visible():
                             token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
                             continue
 
-                        target = await obtener_contexto_formulario(page)
-                        if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
-                            conectado = True
-                            break
-
-                        # Si rebotó al login al ir a SIB1, intentar loguear en la siguiente iteración
                         logger.info("Intento %d no llegó al formulario SIB1. URL actual: %s", intento, page.url)
 
                     if not conectado:
@@ -1611,7 +1734,7 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
 
                     inicio_descarga = time.time()
                     try:
-                        async with page.expect_download(timeout=45000) as download_info:
+                        async with page.expect_download(timeout=35000) as download_info:
                             await boton_descarga.click(force=True)
                         download = await download_info.value
                         await download.save_as(ruta_final_zip)
@@ -1622,7 +1745,7 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                         if dialog_message:
                             raise Exception(f"Mensaje de Interbanking: {dialog_message}")
 
-                        await asyncio.sleep(3)
+                        await asyncio.sleep(2.5)
                         archivos = [
                             os.path.join(CARPETA_COMPROBANTES, f)
                             for f in os.listdir(CARPETA_COMPROBANTES)
@@ -1680,6 +1803,7 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
             logger.error("Error en /descargar-comprobante: %s\n%s", e, traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
         finally:
+            limpiar_tarea_activa()
             estado_global["proceso_activo"] = False
             estado_global["solicitando_token"] = False
             estado_global["token_ingresado"] = None
@@ -1772,12 +1896,18 @@ async def _descargar_lote_interbanking(
                 await verificar_cancelado()
 
                 if intento == 1:
+                    est_actual, frm_actual = await esperar_formulario_sib1(page, timeout_seg=0.5)
+                    if est_actual == "listo":
+                        target = frm_actual
+                        conectado = True
+                        logger.info("Formulario SIB1 ya estaba abierto en lote Interbanking, reutilizando directo.")
+                        break
+
                     actualizar_estado("Verificando sesión activa en Interbanking (SIB1)...", 18)
-                    await page.goto(URL_DESTINO_SIB1, timeout=60000)
-                    await page.wait_for_load_state("domcontentloaded")
-                    await asyncio.sleep(1.6)
-                    target = await obtener_contexto_formulario(page)
-                    if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
+                    await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                    est_sib, frm_sib = await esperar_formulario_sib1(page, timeout_seg=9.5)
+                    if est_sib == "listo":
+                        target = frm_sib
                         conectado = True
                         logger.info("Sesión SIB1 activa reutilizada en lote Interbanking.")
                         break
@@ -1800,7 +1930,7 @@ async def _descargar_lote_interbanking(
                     "auth.interbanking.com.ar" not in url_low
                     and not await page.locator("a.buttonOK").first.is_visible()
                 ):
-                    await page.goto(URL_LOGIN, timeout=60000)
+                    await navegar_rapido(page, URL_LOGIN, timeout_ms=35000)
                     est_web = await _esperar_estado_web_interbanking(page, timeout_seg=8.0)
                 else:
                     est_web = "login"
@@ -1810,18 +1940,16 @@ async def _descargar_lote_interbanking(
                     await verificar_cancelado()
 
                 actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 32)
-                await page.goto(URL_DESTINO_SIB1, timeout=60000)
-                await page.wait_for_load_state("domcontentloaded")
-                await asyncio.sleep(2.0)
+                await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                est_sib2, frm_sib2 = await esperar_formulario_sib1(page, timeout_seg=10.0)
+                if est_sib2 == "listo":
+                    target = frm_sib2
+                    conectado = True
+                    break
 
                 if await page.locator("a.buttonOK").first.is_visible():
                     token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
                     continue
-
-                target = await obtener_contexto_formulario(page)
-                if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() > 0:
-                    conectado = True
-                    break
 
             if not conectado:
                 for item in pagos_ib:
@@ -1842,12 +1970,15 @@ async def _descargar_lote_interbanking(
                 )
                 dialog_message = ""
                 try:
-                    target = await obtener_contexto_formulario(page)
-                    if await target.locator('input[name="filtro.cuitCuentaCredito"]').count() == 0:
-                        await page.goto(URL_DESTINO_SIB1, timeout=60000)
-                        await page.wait_for_load_state("domcontentloaded")
-                        await asyncio.sleep(1.5)
-                        target = await obtener_contexto_formulario(page)
+                    est_loop, frm_loop = await esperar_formulario_sib1(page, timeout_seg=2.5)
+                    if est_loop == "listo":
+                        target = frm_loop
+                    else:
+                        await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                        est_loop2, frm_loop2 = await esperar_formulario_sib1(page, timeout_seg=8.0)
+                        if est_loop2 != "listo":
+                            raise Exception("El formulario SIB1 no respondió al buscar el siguiente comprobante.")
+                        target = frm_loop2
 
                     lote_input = target.locator('input[name*="lote" i], input[name*="Lote" i]').first
                     if not await lote_input.is_visible():
@@ -1874,7 +2005,7 @@ async def _descargar_lote_interbanking(
                     ruta_final_zip = os.path.join(CARPETA_COMPROBANTES, f"{item['base_nombre']}.zip")
                     inicio_descarga = time.time()
                     try:
-                        async with page.expect_download(timeout=35000) as download_info:
+                        async with page.expect_download(timeout=30000) as download_info:
                             await boton_descarga.click(force=True)
                         download = await download_info.value
                         await download.save_as(ruta_final_zip)
@@ -1883,7 +2014,7 @@ async def _descargar_lote_interbanking(
                     except Exception:
                         if dialog_message:
                             raise Exception(f"Interbanking: {dialog_message}")
-                        await asyncio.sleep(2.5)
+                        await asyncio.sleep(2.2)
                         archivos = [
                             os.path.join(CARPETA_COMPROBANTES, f)
                             for f in os.listdir(CARPETA_COMPROBANTES)
@@ -1957,84 +2088,93 @@ async def _descargar_lote_galicia(
 
         try:
             await verificar_cancelado()
-            await page.goto(URL_GALICIA_BASE, timeout=60000)
-            await page.wait_for_load_state("domcontentloaded")
-
-            inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
-            inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
-            menu_pagos = page.get_by_test_id("handPayment").get_by_text("Pagos").first
-
-            pantalla_login = False
-            ya_logueado = False
-            inicio_espera = time.time()
-            while time.time() - inicio_espera < 25:
-                await verificar_cancelado()
-                if await inp_usuario_gal.is_visible():
-                    pantalla_login = True
-                    break
-                if await menu_pagos.is_visible():
-                    ya_logueado = True
-                    break
-                await asyncio.sleep(0.4)
-
-            if pantalla_login:
-                actualizar_estado("Iniciando sesión en Banco Galicia...", 45)
-                await inp_usuario_gal.click()
-                await inp_usuario_gal.fill(GALICIA_USUARIO)
-                await inp_clave_gal.click()
-                await inp_clave_gal.fill(GALICIA_PASSWORD)
-                await inp_clave_gal.press("Enter")
-                try:
-                    await inp_clave_gal.wait_for(state="hidden", timeout=15000)
-                except Exception:
-                    await hacer_clic_boton_ingreso(page)
-                    await asyncio.sleep(3)
-                await asyncio.sleep(1.5)
-                campo_tok_gal = await buscar_campo_token(page)
-                if campo_tok_gal is not None:
-                    await esperar_y_completar_token(page, campo_tok_gal)
-                    clic_ok = await hacer_clic_boton_ingreso(page)
-                    if not clic_ok and not isinstance(campo_tok_gal, list):
-                        await campo_tok_gal.press("Enter")
-                    await esperar_salida_pantalla_login(page, campo_tok_gal, timeout_ms=15000)
-                ya_logueado = await esperar_visible(menu_pagos, timeout_ms=25000)
-
-            if not ya_logueado and not await esperar_visible(menu_pagos, timeout_ms=10000):
-                for item in pagos_gal:
-                    errores.append({
-                        "beneficiario": item["proveedor_limpio"],
-                        "banco": "Galicia",
-                        "error": f"No se pudo iniciar sesión en Banco Galicia (URL: {page.url})",
-                    })
-                return
-
-            actualizar_estado("Galicia: abriendo Pagos Masivos → Consultar pagos...", 52)
-            try:
-                await menu_pagos.click(timeout=15000)
-                item_pm = page.locator("div").filter(has_text=re.compile(r"^Pagos masivos$")).first
-                await item_pm.wait_for(state="visible", timeout=15000)
-                await item_pm.click(timeout=15000)
-                heading_c = page.get_by_role("heading", name=re.compile(r"Consultar pagos", re.I)).first
-                await heading_c.wait_for(state="visible", timeout=15000)
-                await heading_c.click(timeout=15000)
-            except Exception:
-                await page.goto(URL_GALICIA_HISTORIAL_PAGOS, timeout=60000)
-                await page.wait_for_load_state("domcontentloaded")
-
             target_gal = None
-            inicio_f = time.time()
-            while time.time() - inicio_f < 30:
-                await verificar_cancelado()
-                for ctx_f in [page] + list(page.frames):
+            for ctx_prev in [page] + list(page.frames):
+                try:
+                    if await ctx_prev.get_by_role("button", name="filterOn").first.is_visible():
+                        target_gal = ctx_prev
+                        logger.info("Galicia lote: pantalla Consultar pagos ya abierta, reutilizando directo.")
+                        break
+                except Exception:
+                    continue
+
+            if target_gal is None:
+                await navegar_rapido(page, URL_GALICIA_BASE, timeout_ms=35000)
+
+                inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
+                inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
+                menu_pagos = page.get_by_test_id("handPayment").get_by_text("Pagos").first
+
+                pantalla_login = False
+                ya_logueado = False
+                inicio_espera = time.time()
+                while time.time() - inicio_espera < 25:
+                    await verificar_cancelado()
+                    if await inp_usuario_gal.is_visible():
+                        pantalla_login = True
+                        break
+                    if await menu_pagos.is_visible():
+                        ya_logueado = True
+                        break
+                    await asyncio.sleep(0.4)
+
+                if pantalla_login:
+                    actualizar_estado("Iniciando sesión en Banco Galicia...", 45)
+                    await inp_usuario_gal.click()
+                    await inp_usuario_gal.fill(GALICIA_USUARIO)
+                    await inp_clave_gal.click()
+                    await inp_clave_gal.fill(GALICIA_PASSWORD)
+                    await inp_clave_gal.press("Enter")
                     try:
-                        if await ctx_f.get_by_role("button", name="filterOn").first.is_visible():
-                            target_gal = ctx_f
-                            break
+                        await inp_clave_gal.wait_for(state="hidden", timeout=15000)
                     except Exception:
-                        continue
-                if target_gal is not None:
-                    break
-                await asyncio.sleep(0.5)
+                        await hacer_clic_boton_ingreso(page)
+                        await asyncio.sleep(3)
+                    await asyncio.sleep(1.5)
+                    campo_tok_gal = await buscar_campo_token(page)
+                    if campo_tok_gal is not None:
+                        await esperar_y_completar_token(page, campo_tok_gal)
+                        clic_ok = await hacer_clic_boton_ingreso(page)
+                        if not clic_ok and not isinstance(campo_tok_gal, list):
+                            await campo_tok_gal.press("Enter")
+                        await esperar_salida_pantalla_login(page, campo_tok_gal, timeout_ms=15000)
+                    ya_logueado = await esperar_visible(menu_pagos, timeout_ms=25000)
+
+                if not ya_logueado and not await esperar_visible(menu_pagos, timeout_ms=10000):
+                    for item in pagos_gal:
+                        errores.append({
+                            "beneficiario": item["proveedor_limpio"],
+                            "banco": "Galicia",
+                            "error": f"No se pudo iniciar sesión en Banco Galicia (URL: {page.url})",
+                        })
+                    return
+
+                actualizar_estado("Galicia: abriendo Pagos Masivos → Consultar pagos...", 52)
+                try:
+                    item_pm = page.locator("div").filter(has_text=re.compile(r"^Pagos masivos$")).first
+                    if not await esperar_visible(item_pm, timeout_ms=600):
+                        await menu_pagos.click(timeout=12000)
+                        await item_pm.wait_for(state="visible", timeout=12000)
+                    await item_pm.click(timeout=12000)
+                    heading_c = page.get_by_role("heading", name=re.compile(r"Consultar pagos", re.I)).first
+                    await heading_c.wait_for(state="visible", timeout=12000)
+                    await heading_c.click(timeout=12000)
+                except Exception:
+                    await navegar_rapido(page, URL_GALICIA_HISTORIAL_PAGOS, timeout_ms=35000)
+
+                inicio_f = time.time()
+                while time.time() - inicio_f < 25:
+                    await verificar_cancelado()
+                    for ctx_f in [page] + list(page.frames):
+                        try:
+                            if await ctx_f.get_by_role("button", name="filterOn").first.is_visible():
+                                target_gal = ctx_f
+                                break
+                        except Exception:
+                            continue
+                    if target_gal is not None:
+                        break
+                    await asyncio.sleep(0.45)
 
             if target_gal is None:
                 for item in pagos_gal:
@@ -2046,10 +2186,10 @@ async def _descargar_lote_galicia(
                 return
 
             try:
-                await page.wait_for_load_state("networkidle", timeout=8000)
+                await page.wait_for_load_state("networkidle", timeout=4000)
             except Exception:
                 pass
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.6)
 
             for idx_local, item in enumerate(pagos_gal):
                 await verificar_cancelado()
@@ -2214,13 +2354,12 @@ async def descargar_comprobantes_lote_api(body: LoteComprobantesRequest):
     if not pagos:
         raise HTTPException(status_code=400, detail="No se enviaron pagos para descargar.")
 
-    if proceso_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="Ya hay una descarga o consulta en curso. Esperá a que termine o cancelala primero.",
-        )
+    await asegurar_bot_libre(
+        "Ya hay una descarga o consulta en curso. Esperá a que termine o cancelala primero."
+    )
 
     async with proceso_lock:
+        registrar_inicio_tarea_activa()
         estado_global["cancelar_proceso"] = False
         estado_global["proceso_activo"] = True
         estado_global["solicitando_token"] = False
@@ -2274,6 +2413,7 @@ async def descargar_comprobantes_lote_api(body: LoteComprobantesRequest):
             logger.error("Error en /descargar-comprobantes-lote: %s\n%s", e, traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
         finally:
+            limpiar_tarea_activa()
             estado_global["proceso_activo"] = False
             estado_global["solicitando_token"] = False
             estado_global["token_ingresado"] = None
@@ -2417,7 +2557,7 @@ async def consultar_saldos_interbanking():
         actualizar_estado("Interbanking: Verificando sesión y consultando saldos BNA...", 22)
 
         # Intento rápido: saltar directo a /consultas/saldos si la sesión ya está iniciada
-        await page.goto("https://web.interbanking.com.ar/consultas/saldos", timeout=45000)
+        await navegar_rapido(page, "https://web.interbanking.com.ar/consultas/saldos", timeout_ms=35000)
         bna_directo = False
         requiere_login = False
         inicio_rapido = time.time()
@@ -2443,17 +2583,17 @@ async def consultar_saldos_interbanking():
 
         if not bna_directo:
             if requiere_login and ("cas/logout" in (page.url or "").lower() or "www.interbanking.com.ar" in (page.url or "").lower()):
-                await page.goto(URL_LOGIN, timeout=60000)
+                await navegar_rapido(page, URL_LOGIN, timeout_ms=35000)
                 await asyncio.sleep(1.5)
             elif not requiere_login:
-                await page.goto(URL_LOGIN, timeout=60000)
+                await navegar_rapido(page, URL_LOGIN, timeout_ms=35000)
                 await asyncio.sleep(1.8)
 
             await manejar_pantalla_seguridad_o_login(page, token_ya_enviado=False)
             await verificar_cancelado()
 
             actualizar_estado("Interbanking: Consultando saldos BNA...", 55)
-            await page.goto("https://web.interbanking.com.ar/consultas/saldos", timeout=45000)
+            await navegar_rapido(page, "https://web.interbanking.com.ar/consultas/saldos", timeout_ms=35000)
             await page.get_by_text("B.N.A.", exact=False).first.wait_for(state="visible", timeout=25000)
 
         await asyncio.sleep(1.2)
@@ -2550,8 +2690,7 @@ async def consultar_saldos_galicia():
         _, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
             "galicia", {"width": 1366, "height": 900}
         )
-        await page.goto(URL_GALICIA_BASE, timeout=60000)
-        await page.wait_for_load_state("domcontentloaded")
+        await navegar_rapido(page, URL_GALICIA_BASE, timeout_ms=35000)
 
         inp_usuario_gal = page.get_by_role("textbox", name=re.compile(r"Usuario", re.I)).first
         inp_clave_gal = page.get_by_role("textbox", name=re.compile(r"Clave|Contraseña", re.I)).first
@@ -2582,8 +2721,7 @@ async def consultar_saldos_galicia():
             await asyncio.sleep(2.0)
 
         if "/cuentas" not in page.url:
-            await page.goto(URL_GALICIA_CUENTAS, timeout=45000)
-        await page.wait_for_load_state("domcontentloaded")
+            await navegar_rapido(page, URL_GALICIA_CUENTAS, timeout_ms=35000)
 
         # Esperar hasta 20s a que aparezca el texto de la cuenta 0000288
         inicio_cta = time.time()
@@ -2640,13 +2778,12 @@ def obtener_saldos_cache_api():
 async def consultar_saldos_api():
     global estado_global
 
-    if proceso_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="El bot está ocupado en este momento (descargando un comprobante o consultando saldos). Esperá unos segundos.",
-        )
+    await asegurar_bot_libre(
+        "El bot está ocupado en este momento (descargando un comprobante o consultando saldos). Esperá unos segundos."
+    )
 
     async with proceso_lock:
+        registrar_inicio_tarea_activa()
         estado_global["cancelar_proceso"] = False
         estado_global["proceso_activo"] = True
         estado_global["solicitando_token"] = False
@@ -2686,6 +2823,7 @@ async def consultar_saldos_api():
             logger.error("Error en /consultar-saldos: %s\n%s", e, traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
         finally:
+            limpiar_tarea_activa()
             estado_global["proceso_activo"] = False
             estado_global["solicitando_token"] = False
             estado_global["token_ingresado"] = None
@@ -2810,14 +2948,14 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     await verificar_cancelado()
                     actualizar_estado(f"Verificando sesión en Interbanking (intento {intento}/3)...", 18 + intento * 8)
 
-                    await page.goto("https://web.interbanking.com.ar/", timeout=60000)
+                    await navegar_rapido(page, "https://web.interbanking.com.ar/", timeout_ms=35000)
                     est_web = await _esperar_estado_web_interbanking(page, timeout_seg=10.0)
 
                     if est_web == "logueado":
                         logger.info("Autorizaciones Interbanking: sesión activa reutilizada en segundo plano.")
                     else:
                         if "cas/logout" in (page.url or "").lower() or "www.interbanking.com.ar" in (page.url or "").lower():
-                            await page.goto(URL_LOGIN, timeout=60000)
+                            await navegar_rapido(page, URL_LOGIN, timeout_ms=35000)
                             await asyncio.sleep(1.5)
 
                         try:
@@ -2832,8 +2970,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                         await verificar_cancelado()
 
                         if "web.interbanking.com.ar" not in (page.url or "").lower():
-                            await page.goto("https://web.interbanking.com.ar/", timeout=60000)
-                            await page.wait_for_load_state("domcontentloaded")
+                            await navegar_rapido(page, "https://web.interbanking.com.ar/", timeout_ms=35000)
                             await asyncio.sleep(1.5)
                             token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
 
@@ -2861,17 +2998,20 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                         continue
 
                     actualizar_estado("Entrando a Sección Administrativa -> ABM...", 62)
-                    await btn_admin.click()
-                    await asyncio.sleep(0.5)
-
                     btn_abm = page.get_by_test_id("abm").first
+                    if not await esperar_visible(btn_abm, 500):
+                        await btn_admin.click()
+                        await asyncio.sleep(0.4)
+
                     if not await esperar_visible(btn_abm, 8000):
                         logger.info("No se vio opción ABM en intento %d", intento)
                         continue
-                    await btn_abm.click()
-                    await asyncio.sleep(0.5)
 
                     link_aut = page.get_by_role("link", name=re.compile(r"^\s*Autorizaciones\s*$", re.I)).first
+                    if not await esperar_visible(link_aut, 500):
+                        await btn_abm.click()
+                        await asyncio.sleep(0.4)
+
                     if not await esperar_visible(link_aut, 6000):
                         link_aut = page.locator("a, button").filter(
                             has_text=re.compile(r"^\s*Autorizaciones\s*$", re.I)
@@ -3113,13 +3253,12 @@ async def autorizar_proveedores_api():
             detail="Faltan credenciales de Interbanking en tu archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
         )
 
-    if proceso_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="El bot ya está ejecutando otra tarea en este momento. Esperá a que termine o cancelala primero.",
-        )
+    await asegurar_bot_libre(
+        "El bot ya está ejecutando otra tarea en este momento. Esperá a que termine o cancelala primero."
+    )
 
     async with proceso_lock:
+        registrar_inicio_tarea_activa()
         estado_global["cancelar_proceso"] = False
         estado_global["proceso_activo"] = True
         estado_global["solicitando_token"] = False
@@ -3128,6 +3267,7 @@ async def autorizar_proveedores_api():
         try:
             return await ejecutar_autorizacion_proveedores_interbanking()
         finally:
+            limpiar_tarea_activa()
             estado_global["proceso_activo"] = False
             estado_global["solicitando_token"] = False
             estado_global["token_ingresado"] = None
@@ -3232,11 +3372,10 @@ def _lanzar_reinicio_bot(delay_seg: float = 0.8):
 
 @app.post("/actualizar-bot")
 async def actualizar_bot_api():
-    if proceso_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="El bot está ocupado en este momento. Esperá a que termine antes de actualizar.",
-        )
+    await asegurar_bot_libre(
+        "El bot está ocupado en este momento. Esperá a que termine o cancelá la tarea antes de actualizar.",
+        forzar=True,
+    )
     try:
         res = await asyncio.to_thread(descargar_y_validar_actualizacion)
         if res.get("actualizado"):

@@ -4275,7 +4275,7 @@
       }, 900);
 
       try {
-        const res = await fetch('http://127.0.0.1:5000/consultar-saldos', { method: 'POST' });
+        const res = await fetchBotConDesbloqueo409('http://127.0.0.1:5000/consultar-saldos', { method: 'POST' });
         const raw = await res.text();
         let data = {};
         try { data = JSON.parse(raw); } catch (_) { data = { detail: raw }; }
@@ -4690,7 +4690,7 @@
       iniciarModalProgreso('Autorizar Proveedores (Interbanking)');
 
       try {
-        const respuesta = await fetch('http://127.0.0.1:5000/autorizar-proveedores', {
+        const respuesta = await fetchBotConDesbloqueo409('http://127.0.0.1:5000/autorizar-proveedores', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' }
         });
