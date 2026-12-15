@@ -10,7 +10,6 @@ import traceback
 import subprocess
 import zipfile
 import ctypes
-import shutil
 import threading
 import urllib.request
 from datetime import datetime, timedelta
@@ -23,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.14-7"
+BOT_VERSION = "2026.12.15-1"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -34,14 +33,10 @@ URL_BOT_ACTUALIZACION = (
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(BASE_DIR, "bot_log.txt")
 PERFIL_EDGE = os.path.join(BASE_DIR, "perfil_edge_interbanking")
-PERFIL_EDGE_COMPARTIDO = os.path.join(BASE_DIR, "perfil_edge_bancos_compartido")
-PUERTO_CDP_COMPARTIDO = int(os.getenv("BOT_CDP_PORT", "9222") or "9222")
-URL_CDP_COMPARTIDO = f"http://127.0.0.1:{PUERTO_CDP_COMPARTIDO}"
 CARPETA_COMPROBANTES = os.path.join(BASE_DIR, "comprobantes")
 SCREENSHOT_ERROR = os.path.join(BASE_DIR, "ultimo_error.png")
 SALDOS_CACHE_FILE = os.path.join(BASE_DIR, "saldos_cache.json")
 os.makedirs(CARPETA_COMPROBANTES, exist_ok=True)
-os.makedirs(PERFIL_EDGE_COMPARTIDO, exist_ok=True)
 
 
 class SafeLogStream:
@@ -137,8 +132,8 @@ URL_GALICIA_LOGIN = "https://empresas.bancogalicia.com.ar/login"
 URL_GALICIA_HISTORIAL_PAGOS = "https://empresas.bancogalicia.com.ar/pagos/pagos-masivos/historial-pagos/pagos"
 URL_GALICIA_CUENTAS = "https://empresas.bancogalicia.com.ar/cuentas"
 
-# Podés poner BOT_HEADLESS=false en .env si querés ver la ventana de Edge mientras trabaja
-BOT_HEADLESS = os.getenv("BOT_HEADLESS", "true").strip().lower() not in ("false", "0", "no")
+# Siempre 100% en segundo plano (invisible), salvo que se fuerce BOT_DEBUG_VISIBLE=true para diagnóstico
+BOT_HEADLESS = os.getenv("BOT_DEBUG_VISIBLE", "false").strip().lower() not in ("true", "1", "yes")
 
 USER_AGENT_EDGE = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -820,58 +815,72 @@ async def aplicar_fechas_en_formulario(target, fecha_desde: str, fecha_hasta: st
     )
 
 
-def _cdp_disponible_sync(timeout_seg: float = 0.25) -> bool:
-    """Devuelve True si la ventana compartida 'Edge Bancos' (puerto CDP 9222) está abierta y escuchando."""
-    try:
-        req = urllib.request.Request(f"{URL_CDP_COMPARTIDO}/json/version", headers={"Cache-Control": "no-cache"})
-        with urllib.request.urlopen(req, timeout=timeout_seg) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
-
-
-def _encontrar_ejecutable_edge() -> str:
-    """Localiza msedge.exe (o chrome.exe como respaldo) en Windows/Linux."""
-    candidatos = [
-        shutil.which("msedge"),
-        shutil.which("msedge.exe"),
-        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), r"Microsoft\Edge\Application\msedge.exe"),
-        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), r"Microsoft\Edge\Application\msedge.exe"),
-        os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Microsoft\Edge\Application\msedge.exe"),
-        shutil.which("chrome"),
-        shutil.which("chrome.exe"),
-        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), r"Google\Chrome\Application\chrome.exe"),
-        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), r"Google\Chrome\Application\chrome.exe"),
-    ]
-    for ruta in candidatos:
-        if ruta and os.path.isfile(ruta):
-            return ruta
-    return ""
+async def _esperar_estado_web_interbanking(page, timeout_seg: float = 10.0) -> str:
+    """
+    Espera activamente a que web.interbanking.com.ar defina si la sesión sigue activa o si pide login.
+    Devuelve:
+      - 'logueado' si ya se ve el menú principal / cartel de bienvenida / saldos BNA
+      - 'login' si redirigió a auth.interbanking.com.ar, cas/logout o muestra inputs de login / Token
+      - 'indefinido' si agotó el tiempo sin definir
+    """
+    inicio = time.time()
+    while time.time() - inicio < timeout_seg:
+        await verificar_cancelado()
+        url_low = (page.url or "").lower()
+        if (
+            "auth.interbanking.com.ar" in url_low
+            or "cas/login" in url_low
+            or "cas/logout" in url_low
+            or "www.interbanking.com.ar" in url_low
+        ):
+            return "login"
+        try:
+            if await page.locator("a.buttonOK").first.is_visible():
+                return "login"
+        except Exception:
+            pass
+        try:
+            if await page.get_by_role("link", name=re.compile(r"Ingresar Nuevamente", re.I)).first.is_visible():
+                return "login"
+        except Exception:
+            pass
+        try:
+            if (
+                await page.get_by_test_id("item-seccionAdministrativa").first.is_visible()
+                or await page.get_by_test_id("welcome-popup__close-button").first.is_visible()
+                or await page.get_by_text("B.N.A.", exact=False).first.is_visible()
+            ):
+                return "logueado"
+        except Exception:
+            pass
+        if await esta_en_pantalla_login_credenciales(page) or (await buscar_campo_token(page) is not None):
+            return "login"
+        await asyncio.sleep(0.35)
+    return "indefinido"
 
 
 class GestorSesionesBancarias:
     """
-    Mantiene las sesiones bancarias vivas entre llamadas para máxima velocidad y cero cortes de sesión:
-      1) Si el usuario abrió 'Edge Bancos' (CDP puerto 9222), se conecta a ESA MISMA ventana,
-         abre una pestaña limpia temporal para la tarea y la cierra al terminar sin tocar las pestañas del usuario.
-      2) Si 'Edge Bancos' no está abierto, mantiene un navegador persistente en segundo plano vivo en memoria
-         (con una pestaña ancla about:blank) y abre/cierra una pestaña limpia por cada operación.
+    Mantiene las sesiones bancarias 100% EN SEGUNDO PLANO (headless, sin abrir ninguna ventana ni pestaña visible).
+    Conserva viva LA MISMA pestaña oculta por banco (_page_fondo['interbanking'] y _page_fondo['galicia'])
+    para que tanto las cookies (JSESSIONID / CAS) como window.sessionStorage (tokens OAuth2 de las SPAs
+    de Interbanking y Galicia) se mantengan activos entre distintas funciones sin volver a iniciar sesión.
     """
 
     def __init__(self):
         self._lock = asyncio.Lock()
         self._playwright = None
-        self._cdp_browser = None
         self._ctx_fondo = {"interbanking": None, "galicia": None}
+        self._page_fondo = {"interbanking": None, "galicia": None}
 
     async def _asegurar_playwright(self):
         if self._playwright is None:
             self._playwright = await async_playwright().start()
         return self._playwright
 
-    async def _crear_contexto_fondo(self, banco: str, viewport: dict):
+    async def _crear_contexto_fondo(self, clave: str, viewport: dict):
         p = await self._asegurar_playwright()
-        perfil = PERFIL_EDGE if banco == "interbanking" else PERFIL_EDGE_GALICIA
+        perfil = PERFIL_EDGE if clave == "interbanking" else PERFIL_EDGE_GALICIA
         os.makedirs(perfil, exist_ok=True)
         try:
             ctx = await p.chromium.launch_persistent_context(
@@ -885,7 +894,7 @@ class GestorSesionesBancarias:
                 args=["--disable-blink-features=AutomationControlled"],
             )
         except Exception as err_edge:
-            logger.warning("No se pudo abrir Edge para contexto %s (%s), probando Chrome...", banco, err_edge)
+            logger.warning("No se pudo abrir Edge oculto para %s (%s), probando Chrome...", clave, err_edge)
             ctx = await p.chromium.launch_persistent_context(
                 user_data_dir=perfil,
                 channel="chrome",
@@ -896,92 +905,105 @@ class GestorSesionesBancarias:
                 downloads_path=CARPETA_COMPROBANTES,
                 args=["--disable-blink-features=AutomationControlled"],
             )
-        # Asegurar al menos 1 pestaña ancla about:blank para que el contexto no se cierre al cerrar la pestaña de trabajo
-        if len(ctx.pages) == 0:
-            await ctx.new_page()
-        return ctx
+        main_page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        for extra in list(ctx.pages):
+            if extra != main_page:
+                try:
+                    await extra.close()
+                except Exception:
+                    pass
+        return ctx, main_page
 
     async def abrir_pestana_trabajo(self, banco: str, viewport: Optional[dict] = None) -> tuple:
         vp = viewport or {"width": 1366, "height": 820}
+        clave = "galicia" if banco == "galicia" else "interbanking"
+
         async with self._lock:
-            p = await self._asegurar_playwright()
-
-            # 1. Prioridad: Ventana compartida "Edge Bancos" si está abierta
-            if await asyncio.to_thread(_cdp_disponible_sync, 0.3):
-                try:
-                    if self._cdp_browser is None or not self._cdp_browser.is_connected():
-                        self._cdp_browser = await p.chromium.connect_over_cdp(URL_CDP_COMPARTIDO)
-                    ctx = self._cdp_browser.contexts[0] if self._cdp_browser.contexts else await self._cdp_browser.new_context()
-                    if len(ctx.pages) == 0:
-                        await ctx.new_page()
-                    work_page = await ctx.new_page()
-                    try:
-                        await work_page.set_viewport_size(vp)
-                    except Exception:
-                        pass
-                    logger.info("Usando pestaña limpia en Edge Bancos compartido (%s)", banco)
-                    return ctx, work_page, "compartido"
-                except Exception as cdp_err:
-                    logger.warning("Reintentando conexión CDP (%s)...", cdp_err)
-                    self._cdp_browser = None
-                    try:
-                        self._cdp_browser = await p.chromium.connect_over_cdp(URL_CDP_COMPARTIDO)
-                        ctx = self._cdp_browser.contexts[0]
-                        if len(ctx.pages) == 0:
-                            await ctx.new_page()
-                        work_page = await ctx.new_page()
-                        try:
-                            await work_page.set_viewport_size(vp)
-                        except Exception:
-                            pass
-                        logger.info("Reconectado a Edge Bancos compartido (%s)", banco)
-                        return ctx, work_page, "compartido"
-                    except Exception as cdp_err2:
-                        logger.warning("Fallo conexión CDP (%s); usando sesión de fondo para %s.", cdp_err2, banco)
-                        self._cdp_browser = None
-
-            # 2. Respaldo: Navegador persistente en segundo plano mantenido vivo en memoria
-            clave = "galicia" if banco == "galicia" else "interbanking"
             ctx = self._ctx_fondo.get(clave)
-            if ctx is not None:
+            main_page = self._page_fondo.get(clave)
+
+            if ctx is not None and main_page is not None:
                 try:
-                    if len(ctx.pages) == 0:
-                        await ctx.new_page()
-                    work_page = await ctx.new_page()
+                    if main_page.is_closed():
+                        raise RuntimeError("La pestaña oculta principal estaba cerrada.")
+                    await main_page.evaluate("1")
+                    for extra in list(ctx.pages):
+                        if extra != main_page:
+                            try:
+                                await extra.close()
+                            except Exception:
+                                pass
                     try:
-                        await work_page.set_viewport_size(vp)
+                        await main_page.set_viewport_size(vp)
                     except Exception:
                         pass
-                    logger.info("Reutilizando sesión activa en segundo plano (%s)", clave)
-                    return ctx, work_page, "fondo"
+                    logger.info("Reutilizando pestaña oculta con sesión activa (%s, url=%s)", clave, main_page.url[:70])
+                    return ctx, main_page, "fondo"
                 except Exception as stale_err:
-                    logger.info("Contexto en segundo plano %s había cerrado (%s). Relanzando...", clave, stale_err)
+                    logger.info("Sesión oculta %s requería recrearse (%s). Relanzando...", clave, stale_err)
+                    try:
+                        await ctx.close()
+                    except Exception:
+                        pass
                     self._ctx_fondo[clave] = None
+                    self._page_fondo[clave] = None
 
-            ctx = await self._crear_contexto_fondo(clave, vp)
+            ctx, main_page = await self._crear_contexto_fondo(clave, vp)
             self._ctx_fondo[clave] = ctx
-            work_page = await ctx.new_page()
+            self._page_fondo[clave] = main_page
             try:
-                await work_page.set_viewport_size(vp)
+                await main_page.set_viewport_size(vp)
             except Exception:
                 pass
-            logger.info("Sesión en segundo plano iniciada y lista para reutilizar (%s)", clave)
-            return ctx, work_page, "fondo"
+            logger.info("Sesión oculta en segundo plano iniciada para %s (headless=%s)", clave, BOT_HEADLESS)
+            return ctx, main_page, "fondo"
 
     async def cerrar_pestana_trabajo(self, work_page) -> None:
-        if work_page is None:
+        """
+        NO cierra la pestaña oculta principal (para no perder sessionStorage ni cookies),
+        pero limpia cualquier popup secundario que haya quedado abierto durante la tarea.
+        """
+        async with self._lock:
+            for clave in ("interbanking", "galicia"):
+                ctx = self._ctx_fondo.get(clave)
+                main_page = self._page_fondo.get(clave)
+                if ctx is None or main_page is None:
+                    continue
+                for extra in list(ctx.pages):
+                    if extra != main_page:
+                        try:
+                            if not extra.is_closed():
+                                await extra.close()
+                        except Exception:
+                            pass
+
+    async def ping_keepalive_si_activo(self) -> None:
+        """Mantiene vivas las cookies/sesión en segundo plano cuando el bot está libre (nunca inicia login solo)."""
+        if proceso_lock.locked():
             return
-        try:
-            if not work_page.is_closed():
-                await work_page.close()
-        except Exception:
-            pass
+        async with self._lock:
+            for clave in ("interbanking", "galicia"):
+                main_page = self._page_fondo.get(clave)
+                if main_page is None:
+                    continue
+                try:
+                    if main_page.is_closed():
+                        continue
+                    url_actual = (main_page.url or "").lower()
+                    if not url_actual.startswith("https://") or "login" in url_actual or "logout" in url_actual:
+                        continue
+                    await main_page.evaluate(
+                        "fetch(window.location.origin + '/', { credentials: 'include', cache: 'no-store' }).catch(() => {})"
+                    )
+                except Exception:
+                    pass
 
     async def cerrar_solo_contextos_fondo(self) -> None:
         async with self._lock:
             for clave in ("interbanking", "galicia"):
                 ctx = self._ctx_fondo.get(clave)
                 self._ctx_fondo[clave] = None
+                self._page_fondo[clave] = None
                 if ctx is not None:
                     try:
                         await ctx.close()
@@ -990,6 +1012,19 @@ class GestorSesionesBancarias:
 
 
 gestor_sesiones = GestorSesionesBancarias()
+
+
+@app.on_event("startup")
+async def _iniciar_keepalive_sesiones_fondo():
+    async def _keepalive_loop():
+        while True:
+            await asyncio.sleep(270)  # Cada 4.5 minutos evita vencimiento por inactividad
+            try:
+                await gestor_sesiones.ping_keepalive_si_activo()
+            except Exception:
+                pass
+
+    asyncio.create_task(_keepalive_loop())
 
 
 @app.get("/estado-bot")
@@ -1001,63 +1036,7 @@ def obtener_estado_bot():
         "proceso_activo": estado_global["proceso_activo"],
         "estado_texto": estado_global["estado_texto"],
         "progreso": estado_global["progreso"],
-        "navegador_compartido": _cdp_disponible_sync(0.18),
         "sesiones_fondo": [k for k, v in gestor_sesiones._ctx_fondo.items() if v is not None],
-    }
-
-
-@app.post("/abrir-navegador-bancos")
-async def abrir_navegador_bancos_api():
-    if await asyncio.to_thread(_cdp_disponible_sync, 0.35):
-        return {
-            "ok": True,
-            "ya_abierto": True,
-            "message": "Edge Bancos ya está abierto y conectado con el bot. Todo lo que hagas ahí comparte sesión.",
-        }
-
-    exe_edge = _encontrar_ejecutable_edge()
-    if not exe_edge:
-        raise HTTPException(
-            status_code=500,
-            detail="No se encontró Microsoft Edge ni Chrome instalado en las rutas estándar de Windows.",
-        )
-
-    # Si no hay ninguna tarea corriendo, cerrar sesiones ocultas previas para que haya 1 sola sesión de Interbanking
-    if not proceso_lock.locked():
-        await gestor_sesiones.cerrar_solo_contextos_fondo()
-
-    os.makedirs(PERFIL_EDGE_COMPARTIDO, exist_ok=True)
-    cmd = [
-        exe_edge,
-        f"--user-data-dir={PERFIL_EDGE_COMPARTIDO}",
-        f"--remote-debugging-port={PUERTO_CDP_COMPARTIDO}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-blink-features=AutomationControlled",
-        URL_LOGIN,
-        URL_GALICIA_BASE,
-    ]
-    kwargs = {"cwd": BASE_DIR, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    if os.name == "nt":
-        kwargs["creationflags"] = 0x00000008  # DETACHED_PROCESS (ventana visible normal, independiente del bot)
-
-    subprocess.Popen(cmd, **kwargs)
-
-    listo = False
-    for _ in range(20):
-        await asyncio.sleep(0.3)
-        if await asyncio.to_thread(_cdp_disponible_sync, 0.3):
-            listo = True
-            break
-
-    return {
-        "ok": True,
-        "ya_abierto": False,
-        "conectado_cdp": listo,
-        "message": (
-            "¡Ventana de Edge Bancos abierta! Trabajá tus pagos de Interbanking y Galicia en esa ventana: "
-            "el bot va a reutilizar tu misma sesión sin cerrártela nunca."
-        ),
     }
 
 
@@ -1544,12 +1523,31 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
 
                         actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 20 + intento * 8)
 
-                        if "interbanking.com.ar" not in page.url or "cas/logout" in page.url.lower():
-                            await page.goto(URL_LOGIN, timeout=60000)
-                            await asyncio.sleep(1.5)
+                        if intento >= 2:
+                            # Si el intento 1 falló, limpiar posible sessionStorage/cookie vencida para forzar login limpio
+                            try:
+                                await page.evaluate("try { sessionStorage.clear(); localStorage.clear(); } catch(e) {}")
+                            except Exception:
+                                pass
+                            try:
+                                await context.clear_cookies()
+                            except Exception:
+                                pass
+                            token_ya_enviado = False
 
-                        token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
-                        await verificar_cancelado()
+                        url_low = (page.url or "").lower()
+                        if (
+                            "auth.interbanking.com.ar" not in url_low
+                            and not await page.locator("a.buttonOK").first.is_visible()
+                        ):
+                            await page.goto(URL_LOGIN, timeout=60000)
+                            est_web = await _esperar_estado_web_interbanking(page, timeout_seg=8.0)
+                        else:
+                            est_web = "login"
+
+                        if est_web != "logueado":
+                            token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                            await verificar_cancelado()
 
                         actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 60)
                         await page.goto(URL_DESTINO_SIB1, timeout=60000)
@@ -1666,6 +1664,11 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
                         "ruta_completa": ruta_final_extraida,
                     }
                 finally:
+                    if page is not None:
+                        try:
+                            page.remove_listener("dialog", handle_dialog)
+                        except Exception:
+                            pass
                     await gestor_sesiones.cerrar_pestana_trabajo(page)
 
         except asyncio.CancelledError:
@@ -1780,11 +1783,31 @@ async def _descargar_lote_interbanking(
                         break
 
                 actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 18 + intento * 4)
-                if "interbanking.com.ar" not in page.url or "cas/logout" in page.url.lower():
+
+                if intento >= 2:
+                    try:
+                        await page.evaluate("try { sessionStorage.clear(); localStorage.clear(); } catch(e) {}")
+                    except Exception:
+                        pass
+                    try:
+                        await context.clear_cookies()
+                    except Exception:
+                        pass
+                    token_ya_enviado = False
+
+                url_low = (page.url or "").lower()
+                if (
+                    "auth.interbanking.com.ar" not in url_low
+                    and not await page.locator("a.buttonOK").first.is_visible()
+                ):
                     await page.goto(URL_LOGIN, timeout=60000)
-                    await asyncio.sleep(1.5)
-                token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
-                await verificar_cancelado()
+                    est_web = await _esperar_estado_web_interbanking(page, timeout_seg=8.0)
+                else:
+                    est_web = "login"
+
+                if est_web != "logueado":
+                    token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                    await verificar_cancelado()
 
                 actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 32)
                 await page.goto(URL_DESTINO_SIB1, timeout=60000)
@@ -1900,6 +1923,11 @@ async def _descargar_lote_interbanking(
                         "error": str(item_err),
                     })
         finally:
+            if page is not None:
+                try:
+                    page.remove_listener("dialog", handle_dialog)
+                except Exception:
+                    pass
             await gestor_sesiones.cerrar_pestana_trabajo(page)
 
 
@@ -2780,39 +2808,39 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
 
                 for intento in range(1, 4):
                     await verificar_cancelado()
-                    actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 18 + intento * 8)
+                    actualizar_estado(f"Verificando sesión en Interbanking (intento {intento}/3)...", 18 + intento * 8)
 
-                    url_p = (page.url or "").lower()
-                    if (
-                        "interbanking.com.ar" not in url_p
-                        or "cas/logout" in url_p
-                        or "www.interbanking.com.ar" in url_p
-                    ):
-                        await page.goto(URL_LOGIN, timeout=60000)
-                        await asyncio.sleep(1.5)
+                    await page.goto("https://web.interbanking.com.ar/", timeout=60000)
+                    est_web = await _esperar_estado_web_interbanking(page, timeout_seg=10.0)
 
-                    # Si cayó en pantalla de sesión cerrada, tocar Ingresar Nuevamente / Ingresá
-                    try:
-                        lnk_re = page.get_by_role("link", name=re.compile(r"Ingresar Nuevamente", re.I)).first
-                        if await esperar_visible(lnk_re, 1000):
-                            await lnk_re.click()
+                    if est_web == "logueado":
+                        logger.info("Autorizaciones Interbanking: sesión activa reutilizada en segundo plano.")
+                    else:
+                        if "cas/logout" in (page.url or "").lower() or "www.interbanking.com.ar" in (page.url or "").lower():
+                            await page.goto(URL_LOGIN, timeout=60000)
                             await asyncio.sleep(1.5)
-                    except Exception:
-                        pass
 
-                    token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
-                    await verificar_cancelado()
+                        try:
+                            lnk_re = page.get_by_role("link", name=re.compile(r"Ingresar Nuevamente", re.I)).first
+                            if await esperar_visible(lnk_re, 800):
+                                await lnk_re.click()
+                                await asyncio.sleep(1.5)
+                        except Exception:
+                            pass
 
-                    if "web.interbanking.com.ar" not in (page.url or "").lower():
-                        await page.goto("https://web.interbanking.com.ar/", timeout=60000)
-                        await page.wait_for_load_state("domcontentloaded")
-                        await asyncio.sleep(1.8)
                         token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                        await verificar_cancelado()
+
+                        if "web.interbanking.com.ar" not in (page.url or "").lower():
+                            await page.goto("https://web.interbanking.com.ar/", timeout=60000)
+                            await page.wait_for_load_state("domcontentloaded")
+                            await asyncio.sleep(1.5)
+                            token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
 
                     # Cerrar cartel de bienvenida si aparece
                     try:
                         btn_popup_close = page.get_by_test_id("welcome-popup__close-button").first
-                        if await esperar_visible(btn_popup_close, 2200):
+                        if await esperar_visible(btn_popup_close, 1800):
                             await btn_popup_close.click()
                             await asyncio.sleep(0.4)
                     except Exception:
@@ -2821,8 +2849,15 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     btn_admin = page.get_by_test_id("item-seccionAdministrativa").first
                     if not await esperar_visible(btn_admin, 12000):
                         logger.info("No se vio item-seccionAdministrativa en intento %d (URL=%s)", intento, page.url)
-                        await page.goto("https://web.interbanking.com.ar/", timeout=60000)
-                        await asyncio.sleep(2.0)
+                        try:
+                            await page.evaluate("try { sessionStorage.clear(); localStorage.clear(); } catch(e) {}")
+                        except Exception:
+                            pass
+                        try:
+                            await context.clear_cookies()
+                        except Exception:
+                            pass
+                        token_ya_enviado = False
                         continue
 
                     actualizar_estado("Entrando a Sección Administrativa -> ABM...", 62)
@@ -2883,8 +2918,14 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                             except Exception:
                                 pass
                         sib_page = None
-                        await page.goto("https://web.interbanking.com.ar/", timeout=60000)
-                        await asyncio.sleep(1.8)
+                        try:
+                            await page.evaluate("try { sessionStorage.clear(); localStorage.clear(); } catch(e) {}")
+                        except Exception:
+                            pass
+                        try:
+                            await context.clear_cookies()
+                        except Exception:
+                            pass
                         continue
 
                     inspeccion_final = estado_sib
@@ -3041,6 +3082,11 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     "message": f"¡Listo! Se autorizaron {cantidad_estimada} proveedor(es) en Interbanking.",
                 }
             finally:
+                if page is not None:
+                    try:
+                        page.remove_listener("dialog", handle_dialog)
+                    except Exception:
+                        pass
                 if sib_page is not None and sib_page != page:
                     try:
                         await sib_page.close()
