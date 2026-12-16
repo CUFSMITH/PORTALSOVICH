@@ -1501,7 +1501,7 @@ def _ia_odoo_conectar():
 
 
 def _ia_ejecutar_herramienta_lectura(nombre: str, args: dict) -> dict:
-    _, _, _, call = _ia_odoo_conectar()
+    _, uid, _, call = _ia_odoo_conectar()
     if nombre == "odoo_buscar_proveedores":
         q = (args.get("texto_o_cuit") or "").strip()
         cuit_num = re.sub(r"\D", "", q)
