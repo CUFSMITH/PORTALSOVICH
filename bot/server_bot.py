@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-6"
+BOT_VERSION = "2026.12.16-7"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1424,21 +1424,28 @@ def _gemini_leer_config() -> dict:
 
 
 def _gemini_llamar_api(api_key: str, payload: dict) -> dict:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as he:
-        err_body = he.read().decode("utf-8", errors="ignore")
+    ultimo_err = None
+    for intento in range(3):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
         try:
-            msg = json.loads(err_body).get("error", {}).get("message") or err_body
-        except Exception:
-            msg = err_body
-        raise RuntimeError(f"Gemini HTTP {he.code}: {msg[:250]}")
-    except Exception as e:
-        raise RuntimeError(f"No se pudo conectar con Gemini: {e}")
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as he:
+            err_body = he.read().decode("utf-8", errors="ignore")
+            try:
+                msg = json.loads(err_body).get("error", {}).get("message") or err_body
+            except Exception:
+                msg = err_body
+            ultimo_err = RuntimeError(f"Gemini HTTP {he.code}: {msg[:250]}")
+            if he.code in (429, 503) and intento < 2:
+                time.sleep(1.5 * (intento + 1))
+                continue
+            raise ultimo_err
+        except Exception as e:
+            raise RuntimeError(f"No se pudo conectar con Gemini: {e}")
+    raise ultimo_err
 
 
 @app.get("/ia/estado")
@@ -1515,9 +1522,18 @@ def _ia_ejecutar_herramienta_lectura(nombre: str, args: dict) -> dict:
             if not pids:
                 return {"pagos": [], "nota": f"No se encontró proveedor '{q}'."}
             dom.append(("partner_id", "in", pids))
-        lim = min(int(args.get("limite") or 20), 40)
-        rows = call("account.payment", "search_read", dom, fields=["id", "name", "date", "amount", "partner_id", "state"], limit=lim, order="date desc, id desc")
-        return {"pagos": rows}
+        lim = min(int(args.get("limite") or 25), 50)
+        rows = call("account.payment", "search_read", dom, fields=["id", "name", "date", "amount", "partner_id", "state", "create_uid"], limit=lim, order="date desc, id desc")
+        if rows:
+            ids = [r["id"] for r in rows]
+            adjs = call("ir.attachment", "search_read", [("res_model", "=", "account.payment"), ("res_id", "in", ids)], fields=["res_id"])
+            counts = {}
+            for a in adjs:
+                rid = a["res_id"]
+                counts[rid] = counts.get(rid, 0) + 1
+            for r in rows:
+                r["adjuntos_count"] = counts.get(r["id"], 0)
+        return {"pagos": rows, "usuario_actual_uid": uid}
 
     if nombre == "odoo_detalle_pago":
         ref = args.get("pago_id_o_nombre")
