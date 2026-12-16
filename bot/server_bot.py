@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-3"
+BOT_VERSION = "2026.12.16-4"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1046,11 +1046,11 @@ class GestorSesionesBancarias:
                     for extra in list(ctx.pages):
                         if extra != main_page:
                             try:
-                                await extra.close()
+                                await asyncio.wait_for(extra.close(), timeout=4)
                             except Exception:
                                 pass
                     try:
-                        await main_page.set_viewport_size(vp)
+                        await asyncio.wait_for(main_page.set_viewport_size(vp), timeout=4)
                     except Exception:
                         pass
                     logger.info("Reutilizando pestaña oculta con sesión activa (%s, url=%s)", clave, main_page.url[:70])
@@ -1058,17 +1058,17 @@ class GestorSesionesBancarias:
                 except Exception as stale_err:
                     logger.info("Sesión oculta %s requería recrearse (%s). Relanzando...", clave, stale_err)
                     try:
-                        await ctx.close()
+                        await asyncio.wait_for(ctx.close(), timeout=5)
                     except Exception:
                         pass
                     self._ctx_fondo[clave] = None
                     self._page_fondo[clave] = None
 
-            ctx, main_page = await self._crear_contexto_fondo(clave, vp)
+            ctx, main_page = await asyncio.wait_for(self._crear_contexto_fondo(clave, vp), timeout=30)
             self._ctx_fondo[clave] = ctx
             self._page_fondo[clave] = main_page
             try:
-                await main_page.set_viewport_size(vp)
+                await asyncio.wait_for(main_page.set_viewport_size(vp), timeout=4)
             except Exception:
                 pass
             logger.info("Sesión oculta en segundo plano iniciada para %s (headless=%s)", clave, BOT_HEADLESS)
