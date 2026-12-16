@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.15-6"
+BOT_VERSION = "2026.12.16-1"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1244,6 +1244,154 @@ async def odoo_desconectar():
     except FileNotFoundError:
         pass
     return {"ok": True}
+
+
+class OdooSubirRequest(BaseModel):
+    pagos: list[ComprobanteRequest]
+
+
+def _odoo_importe_a_float(txt: str) -> float:
+    s = re.sub(r"[^0-9,\.\-]", "", txt or "")
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return abs(float(s))
+    except Exception:
+        return 0.0
+
+
+def _odoo_buscar_archivo_comprobante(base_nombre: str) -> Optional[str]:
+    base = (base_nombre or "").lower()
+    cands = []
+    try:
+        for f in os.listdir(CARPETA_COMPROBANTES):
+            p = os.path.join(CARPETA_COMPROBANTES, f)
+            if os.path.isfile(p) and f.lower().startswith(base) and not f.lower().endswith((".tmp", ".crdownload")):
+                cands.append(p)
+    except Exception:
+        return None
+    if not cands:
+        return None
+    pdfs = [c for c in cands if c.lower().endswith(".pdf")]
+    return max(pdfs or cands, key=os.path.getmtime)
+
+
+def _odoo_subir_uno(cfg: dict, uid: int, obj, norm: dict) -> dict:
+    import base64
+    db, key = cfg["db"], cfg["api_key"]
+    nombre = norm["proveedor_limpio"]
+    cuit = norm["cuit_limpio"]
+    res = {"beneficiario": nombre, "cuit": cuit, "ok": False}
+
+    def call(model, method, *args, **kw):
+        return obj.execute_kw(db, uid, key, model, method, list(args), kw)
+
+    ruta = _odoo_buscar_archivo_comprobante(norm["base_nombre"])
+    if not ruta:
+        res.update({"falta_archivo": True, "mensaje": "Todavía no se descargó el comprobante."})
+        return res
+
+    # 1) Proveedor por CUIT (con o sin guiones)
+    cuit_fmt = f"{cuit[:2]}-{cuit[2:10]}-{cuit[10:]}" if len(cuit) == 11 else cuit
+    partners = call("res.partner", "search", ["|", "|", ("vat", "=", cuit), ("vat", "=", cuit_fmt), ("vat", "ilike", cuit)],
+                    limit=20, context={"active_test": False})
+    if not partners:
+        res["mensaje"] = f"No hay proveedor con CUIT {cuit_fmt} en Odoo."
+        return res
+    # incluir contactos hijos
+    partners = list(set(partners + call("res.partner", "search", [("parent_id", "in", partners)], context={"active_test": False})))
+
+    # 2) Pago por proveedor + importe + fecha cercana
+    importe = _odoo_importe_a_float(norm["datos"].importe)
+    try:
+        fecha = datetime.strptime(norm["fecha_base_str"], "%d/%m/%Y")
+    except Exception:
+        fecha = None
+    dom = [("partner_id", "in", partners), ("amount", ">=", importe - 0.01), ("amount", "<=", importe + 0.01)]
+    if fecha:
+        dom += [("date", ">=", (fecha - timedelta(days=7)).strftime("%Y-%m-%d")),
+                ("date", "<=", (fecha + timedelta(days=7)).strftime("%Y-%m-%d"))]
+    campo_estado = cfg.get("_campo_estado")
+    fields = ["name", "date", "amount", "partner_id"] + ([campo_estado] if campo_estado else [])
+    pagos = call("account.payment", "search_read", dom, fields=fields, limit=20)
+    if not pagos:
+        res["mensaje"] = f"No encontré en Odoo un pago de ${importe:,.2f} para ese proveedor cerca del {norm['fecha_base_str']}."
+        return res
+    if fecha:
+        pagos.sort(key=lambda p: abs((datetime.strptime(p["date"], "%Y-%m-%d") - fecha).days))
+    elif len(pagos) > 1:
+        res["mensaje"] = "Hay varios pagos posibles en Odoo; no se subió para evitar errores."
+        return res
+    if len(pagos) > 1 and fecha:
+        d0 = abs((datetime.strptime(pagos[0]["date"], "%Y-%m-%d") - fecha).days)
+        d1 = abs((datetime.strptime(pagos[1]["date"], "%Y-%m-%d") - fecha).days)
+        if d0 == d1:
+            res["mensaje"] = f"Hay {len(pagos)} pagos iguales ese día en Odoo ({', '.join(p['name'] for p in pagos[:3])}); no se subió para evitar errores."
+            return res
+    pago = pagos[0]
+    res["pago_odoo"] = pago["name"]
+
+    # 3) Adjuntar (sin duplicar)
+    nombre_adj = os.path.basename(ruta)
+    ya = call("ir.attachment", "search_count", [("res_model", "=", "account.payment"), ("res_id", "=", pago["id"]), ("name", "=", nombre_adj)])
+    if ya:
+        res.update({"ok": True, "ya_subido": True, "mensaje": f"Ya estaba adjunto en {pago['name']}."})
+    else:
+        with open(ruta, "rb") as f:
+            datos_b64 = base64.b64encode(f.read()).decode()
+        att_id = call("ir.attachment", "create", {
+            "name": nombre_adj, "datas": datos_b64, "res_model": "account.payment", "res_id": pago["id"],
+            "mimetype": "application/pdf" if ruta.lower().endswith(".pdf") else "application/octet-stream",
+        })
+        try:
+            call("account.payment", "message_post", [pago["id"]], body="Comprobante bancario adjuntado desde el Portal.", attachment_ids=[att_id])
+        except Exception:
+            pass
+        res.update({"ok": True, "mensaje": f"Subido a {pago['name']}."})
+    if campo_estado:
+        try:
+            val = call("account.payment", "read", [pago["id"]], fields=[campo_estado])[0].get(campo_estado)
+            res["estado_comprobante"] = str(val[1] if isinstance(val, (list, tuple)) else val)
+        except Exception:
+            pass
+    return res
+
+
+def _odoo_subir_lote_sync(pagos) -> dict:
+    cfg = _odoo_leer_config()
+    if not cfg.get("api_key"):
+        return {"ok": False, "error": "Odoo no está configurado. Cargá tu API en ⚙️ Ajustes."}
+    prueba = _odoo_probar_conexion(cfg)
+    if not prueba.get("ok"):
+        return {"ok": False, "error": prueba.get("error", "Sin conexión con Odoo")}
+    cfg["url"], cfg["db"] = prueba["url"], prueba["db"]
+    uid = prueba["uid"]
+    obj = xmlrpc.client.ServerProxy(f"{cfg['url']}/xmlrpc/2/object", allow_none=True)
+    try:
+        campos = obj.execute_kw(cfg["db"], uid, cfg["api_key"], "account.payment", "fields_get", [], {"attributes": ["string", "type"]})
+        for n, i in campos.items():
+            s = (i.get("string") or "").lower()
+            if "comprobante" in s and "estado" in s:
+                cfg["_campo_estado"] = n
+                break
+    except Exception:
+        pass
+    resultados = []
+    for p in pagos:
+        norm = _normalizar_datos_pago(p)
+        try:
+            resultados.append(_odoo_subir_uno(cfg, uid, obj, norm))
+        except Exception as e:
+            resultados.append({"beneficiario": norm["proveedor_limpio"], "cuit": norm["cuit_limpio"], "ok": False,
+                               "mensaje": f"Error en Odoo: {str(e)[-200:]}"})
+    return {"ok": True, "resultados": resultados}
+
+
+@app.post("/odoo/subir-comprobantes")
+async def odoo_subir_comprobantes(body: OdooSubirRequest):
+    return await asyncio.to_thread(_odoo_subir_lote_sync, body.pagos)
 
 
 @app.get("/estado-bot")

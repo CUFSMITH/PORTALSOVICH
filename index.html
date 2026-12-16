@@ -1096,6 +1096,9 @@
               <button type="button" id="btnDescargarSeleccionadosHistorial" onclick="descargarComprobantesSeleccionadosHistorial()" disabled class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded">
                 📑 Descargar Comprobantes
               </button>
+              <button type="button" id="btnSubirOdooSeleccionadosHistorial" onclick="subirSeleccionadosAOdoo()" disabled class="ios-btn text-[10px] font-bold px-2.5 py-1 rounded" style="background:#7c3aed;color:#fff;">
+                🟣 Subir a Odoo
+              </button>
               <button type="button" id="btnLimpiarSeleccionHistorial" onclick="limpiarSeleccionHistorial()" disabled class="ios-btn text-[10px] font-bold px-2 py-0.5 rounded">
                 ✕ Destildar
               </button>
@@ -3461,6 +3464,12 @@
           : '📑 Descargar Comprobantes';
       }
 
+      const btnOdoo = document.getElementById('btnSubirOdooSeleccionadosHistorial');
+      if (btnOdoo) {
+        btnOdoo.disabled = totalSeleccionados === 0;
+        btnOdoo.textContent = totalSeleccionados > 0 ? `🟣 Subir a Odoo (${totalSeleccionados})` : '🟣 Subir a Odoo';
+      }
+
       const btnBorrar = document.getElementById('btnBorrarSeleccionadosHistorial');
       if (btnBorrar) {
         btnBorrar.disabled = totalSeleccionados === 0;
@@ -3785,6 +3794,62 @@
       try { await fetch('http://127.0.0.1:5000/odoo/desconectar', { method: 'POST' }); } catch (_) {}
       document.getElementById('odooApiKey').value = '';
       refrescarEstadoOdoo();
+    }
+
+    async function subirSeleccionadosAOdoo() {
+      const itemsSel = historialPagos.filter(it => seleccionadosHistorial.has(String(it.id)));
+      if (itemsSel.length === 0) return alert('Seleccioná al menos un pago del historial.');
+      const mkPago = it => ({
+        lote: it.lote || '', fecha: it.fecha || '', cuit: it.cuit || '', beneficiario: it.beneficiario || '',
+        cuenta: it.cuenta || '', importe: it.importe || '', banco: esItemGaliciaHistorial(it) ? 'galicia' : 'interbanking'
+      });
+      const llamarSubida = async (items) => {
+        const r = await fetch('http://127.0.0.1:5000/odoo/subir-comprobantes', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pagos: items.map(mkPago) })
+        });
+        if (r.status === 404) throw new Error('Tu bot local no tiene esta función. Actualizalo en ⚙️ Ajustes → ⬆️ Actualizar Bot.');
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || d.detail || `Error HTTP ${r.status}`);
+        return d.resultados;
+      };
+      const btn = document.getElementById('btnSubirOdooSeleccionadosHistorial');
+      const textoOrig = btn ? btn.textContent : '';
+      try {
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Subiendo a Odoo...'; }
+        let resultados = await llamarSubida(itemsSel);
+
+        // Los que todavía no tienen comprobante descargado: lo descargamos y reintentamos
+        const idxFaltan = resultados.map((x, i) => x.falta_archivo ? i : -1).filter(i => i >= 0);
+        if (idxFaltan.length > 0) {
+          const faltan = idxFaltan.map(i => itemsSel[i]);
+          if (btn) btn.textContent = `⏳ Descargando ${faltan.length} comprobante(s)...`;
+          iniciarModalProgreso(`Descargando ${faltan.length} comprobante(s) para Odoo`);
+          try {
+            const resp = await fetchBotConDesbloqueo409('http://127.0.0.1:5000/descargar-comprobantes-lote', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pagos: faltan.map(mkPago) })
+            });
+            const dd = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(dd.detail || `Error HTTP ${resp.status}`);
+          } finally { finalizarModalProgreso(); }
+          if (btn) btn.textContent = '⏳ Subiendo a Odoo...';
+          const reint = await llamarSubida(faltan);
+          idxFaltan.forEach((i, k) => { resultados[i] = reint[k]; });
+        }
+
+        const ok = resultados.filter(x => x.ok);
+        const mal = resultados.filter(x => !x.ok);
+        let txt = `🟣 Odoo: ${ok.length} de ${resultados.length} subidos.\n`;
+        ok.forEach(x => { txt += `\n✅ ${x.beneficiario}: ${x.mensaje}` + (x.estado_comprobante ? ` (Estado comprobante: ${x.estado_comprobante})` : ''); });
+        mal.forEach(x => { txt += `\n❌ ${x.beneficiario}: ${x.mensaje || 'No se pudo subir.'}`; });
+        alert(txt);
+        if (mal.length === 0) limpiarSeleccionHistorial();
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        if (/failed to fetch/i.test(msg)) alert('❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).');
+        else if (!/cancelad/i.test(msg)) alert('❌ Error al subir a Odoo:\n' + msg);
+      } finally {
+        actualizarBarraSeleccionHistorial();
+      }
     }
 
     function limpiarFiltrosHistorial() {
