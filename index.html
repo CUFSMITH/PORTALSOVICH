@@ -3851,6 +3851,43 @@
       refrescarEstadoOdoo();
     }
 
+    function elegirOpOdooModal(beneficiario, opciones) {
+      return new Promise(resolve => {
+        let ov = document.getElementById('modalElegirOpOdoo');
+        if (ov) ov.remove();
+        ov = document.createElement('div');
+        ov.id = 'modalElegirOpOdoo';
+        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:99999;display:flex;align-items:center;justify-content:center;';
+        const listaHtml = opciones.map((op, idx) => {
+          const imp = Number(op.amount || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          return `<label style="display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid #d1d5db;border-radius:6px;margin-bottom:6px;cursor:pointer;background:#f9fafb">
+            <input type="radio" name="radioOpOdoo" value="${op.id}" ${idx === 0 ? 'checked' : ''} />
+            <div>
+              <div style="font-weight:800;color:#1e3a8a">${escapeHtml(op.name)}</div>
+              <div style="font-size:11px;color:#4b5563">Fecha: ${escapeHtml(op.date)} · Importe: $${imp}</div>
+            </div>
+          </label>`;
+        }).join('');
+        ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:16px 18px;width:400px;max-width:92vw;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)">
+          <div style="font-weight:800;font-size:14px;color:#6b21a8;margin-bottom:4px">🟣 Hay varias OPs iguales en Odoo</div>
+          <div style="color:#374151;font-size:11px;margin-bottom:10px">Para <b>${escapeHtml(beneficiario)}</b> hay más de un pago con el mismo importe. Elegí a cuál querés adjuntar el comprobante:</div>
+          <div style="max-height:220px;overflow-y:auto;margin-bottom:10px">${listaHtml}</div>
+          <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" id="btnOmitirOpOdoo" style="padding:6px 12px;border-radius:6px;background:#e5e7eb;color:#1f2937;font-weight:700">Omitir</button>
+            <button type="button" id="btnConfirmarOpOdoo" style="padding:6px 14px;border-radius:6px;background:#7c3aed;color:#fff;font-weight:700">🟣 Subir a esta OP</button>
+          </div>
+        </div>`;
+        document.body.appendChild(ov);
+        document.getElementById('btnOmitirOpOdoo').onclick = () => { ov.remove(); resolve(null); };
+        document.getElementById('btnConfirmarOpOdoo').onclick = () => {
+          const sel = ov.querySelector('input[name="radioOpOdoo"]:checked');
+          const val = sel ? Number(sel.value) : null;
+          ov.remove();
+          resolve(val);
+        };
+      });
+    }
+
     async function subirSeleccionadosAOdoo(itemsForzados = null) {
       const itemsSel = Array.isArray(itemsForzados) ? itemsForzados : historialPagos.filter(it => seleccionadosHistorial.has(String(it.id)));
       if (itemsSel.length === 0) return alert('Seleccioná al menos un pago del historial.');
@@ -3889,6 +3926,27 @@
           if (btn) btn.textContent = '⏳ Subiendo a Odoo...';
           const reint = await llamarSubida(faltan);
           idxFaltan.forEach((i, k) => { resultados[i] = reint[k]; });
+        }
+
+        // Si algún pago tiene 2+ OPs iguales en Odoo, preguntar al usuario cuál elegir
+        for (let i = 0; i < resultados.length; i++) {
+          const rItem = resultados[i];
+          if (rItem && rItem.requiere_elegir_op && Array.isArray(rItem.opciones_op) && rItem.opciones_op.length > 0) {
+            const opElegida = await elegirOpOdooModal(rItem.beneficiario || itemsSel[i].beneficiario, rItem.opciones_op);
+            if (opElegida) {
+              if (btn) btn.textContent = '⏳ Subiendo a OP elegida...';
+              const payloadUno = [{ ...mkPago(itemsSel[i]), odoo_pago_id: opElegida }];
+              const rUno = await fetch('http://127.0.0.1:5000/odoo/subir-comprobantes', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pagos: payloadUno })
+              });
+              const dUno = await rUno.json().catch(() => ({}));
+              if (rUno.ok && dUno.ok && Array.isArray(dUno.resultados) && dUno.resultados[0]) {
+                resultados[i] = dUno.resultados[0];
+              }
+            } else {
+              resultados[i] = { ...rItem, ok: false, mensaje: 'Omitido por el usuario (había varias OPs).' };
+            }
+          }
         }
 
         const ok = resultados.filter(x => x.ok);

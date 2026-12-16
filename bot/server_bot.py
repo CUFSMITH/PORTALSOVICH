@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-9"
+BOT_VERSION = "2026.12.16-10"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -285,6 +285,7 @@ class ComprobanteRequest(BaseModel):
     cuenta: str = ""
     importe: str = ""
     banco: str = ""
+    odoo_pago_id: Optional[int] = None
 
 
 class TokenSubmitRequest(BaseModel):
@@ -1293,45 +1294,54 @@ def _odoo_subir_uno(cfg: dict, uid: int, obj, norm: dict) -> dict:
         res.update({"falta_archivo": True, "mensaje": "Todavía no se descargó el comprobante."})
         return res
 
-    # 1) Proveedor por CUIT (con o sin guiones)
-    cuit_fmt = f"{cuit[:2]}-{cuit[2:10]}-{cuit[10:]}" if len(cuit) == 11 else cuit
-    partners = call("res.partner", "search", ["|", "|", ("vat", "=", cuit), ("vat", "=", cuit_fmt), ("vat", "ilike", cuit)],
-                    limit=20, context={"active_test": False})
-    if not partners:
-        res["mensaje"] = f"No hay proveedor con CUIT {cuit_fmt} en Odoo."
-        return res
-    # incluir contactos hijos
-    partners = list(set(partners + call("res.partner", "search", [("parent_id", "in", partners)], context={"active_test": False})))
-
-    # 2) Pago por proveedor + importe + fecha cercana
-    importe = _odoo_importe_a_float(norm["datos"].importe)
-    try:
-        fecha = datetime.strptime(norm["fecha_base_str"], "%d/%m/%Y")
-    except Exception:
-        fecha = None
-    dom = [("partner_id", "in", partners), ("amount", ">=", importe - 0.01), ("amount", "<=", importe + 0.01)]
-    if fecha:
-        dom += [("date", ">=", (fecha - timedelta(days=7)).strftime("%Y-%m-%d")),
-                ("date", "<=", (fecha + timedelta(days=7)).strftime("%Y-%m-%d"))]
     campo_estado = cfg.get("_campo_estado")
     fields = ["name", "date", "amount", "partner_id"] + ([campo_estado] if campo_estado else [])
-    pagos = call("account.payment", "search_read", dom, fields=fields, limit=20)
-    if not pagos:
-        res["mensaje"] = f"No encontré en Odoo un pago de ${importe:,.2f} para ese proveedor cerca del {norm['fecha_base_str']}."
-        return res
-    if fecha:
-        pagos.sort(key=lambda p: abs((datetime.strptime(p["date"], "%Y-%m-%d") - fecha).days))
-    elif len(pagos) > 1:
-        res["mensaje"] = "Hay varios pagos posibles en Odoo; no se subió para evitar errores."
-        return res
-    if len(pagos) > 1 and fecha:
-        d0 = abs((datetime.strptime(pagos[0]["date"], "%Y-%m-%d") - fecha).days)
-        d1 = abs((datetime.strptime(pagos[1]["date"], "%Y-%m-%d") - fecha).days)
-        if d0 == d1:
-            res["mensaje"] = f"Hay {len(pagos)} pagos iguales ese día en Odoo ({', '.join(p['name'] for p in pagos[:3])}); no se subió para evitar errores."
+    pago_id_forzado = getattr(norm["datos"], "odoo_pago_id", None)
+
+    if pago_id_forzado:
+        pagos_forz = call("account.payment", "search_read", [("id", "=", int(pago_id_forzado))], fields=fields, limit=1)
+        if not pagos_forz:
+            res["mensaje"] = f"No se encontró en Odoo la OP seleccionada (ID {pago_id_forzado})."
             return res
-    pago = pagos[0]
-    res["pago_odoo"] = pago["name"]
+        pago = pagos_forz[0]
+        res["pago_odoo"] = pago["name"]
+    else:
+        # 1) Proveedor por CUIT (con o sin guiones)
+        cuit_fmt = f"{cuit[:2]}-{cuit[2:10]}-{cuit[10:]}" if len(cuit) == 11 else cuit
+        partners = call("res.partner", "search", ["|", "|", ("vat", "=", cuit), ("vat", "=", cuit_fmt), ("vat", "ilike", cuit)],
+                        limit=20, context={"active_test": False})
+        if not partners:
+            res["mensaje"] = f"No hay proveedor con CUIT {cuit_fmt} en Odoo."
+            return res
+        partners = list(set(partners + call("res.partner", "search", [("parent_id", "in", partners)], context={"active_test": False})))
+
+        # 2) Pago por proveedor + importe + fecha cercana
+        importe = _odoo_importe_a_float(norm["datos"].importe)
+        try:
+            fecha = datetime.strptime(norm["fecha_base_str"], "%d/%m/%Y")
+        except Exception:
+            fecha = None
+        dom = [("partner_id", "in", partners), ("amount", ">=", importe - 0.01), ("amount", "<=", importe + 0.01)]
+        if fecha:
+            dom += [("date", ">=", (fecha - timedelta(days=7)).strftime("%Y-%m-%d")),
+                    ("date", "<=", (fecha + timedelta(days=7)).strftime("%Y-%m-%d"))]
+        pagos = call("account.payment", "search_read", dom, fields=fields, limit=20)
+        if not pagos:
+            res["mensaje"] = f"No encontré en Odoo un pago de ${importe:,.2f} para ese proveedor cerca del {norm['fecha_base_str']}."
+            return res
+        if fecha:
+            pagos.sort(key=lambda p: abs((datetime.strptime(p["date"], "%Y-%m-%d") - fecha).days))
+        if len(pagos) > 1:
+            if not fecha or abs((datetime.strptime(pagos[0]["date"], "%Y-%m-%d") - fecha).days) == abs((datetime.strptime(pagos[1]["date"], "%Y-%m-%d") - fecha).days):
+                res["requiere_elegir_op"] = True
+                res["opciones_op"] = [
+                    {"id": p["id"], "name": p.get("name") or f"ID {p['id']}", "date": p.get("date") or "", "amount": p.get("amount") or 0}
+                    for p in pagos[:10]
+                ]
+                res["mensaje"] = f"Hay {len(pagos)} OPs iguales en Odoo ({', '.join(p.get('name','') for p in pagos[:3])}); elegí a cuál subirlo."
+                return res
+        pago = pagos[0]
+        res["pago_odoo"] = pago["name"]
 
     # 3) Adjuntar (sin duplicar)
     nombre_adj = os.path.basename(ruta)
