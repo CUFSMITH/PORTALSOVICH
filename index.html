@@ -1014,19 +1014,19 @@
           <div class="grid grid-cols-1 md:grid-cols-4 gap-2.5">
             <div class="space-y-0.5">
               <label class="font-bold text-[11px] block text-gray-700">📅 Fecha Desde:</label>
-              <input type="date" id="filtroHistorialFechaDesde" onchange="renderHistorial()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
+              <input type="date" id="filtroHistorialFechaDesde" onchange="renderHistorialDebounce()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
             </div>
             <div class="space-y-0.5">
               <label class="font-bold text-[11px] block text-gray-700">📅 Fecha Hasta:</label>
-              <input type="date" id="filtroHistorialFechaHasta" onchange="renderHistorial()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
+              <input type="date" id="filtroHistorialFechaHasta" onchange="renderHistorialDebounce()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
             </div>
             <div class="space-y-0.5">
               <label class="font-bold text-[11px] block text-gray-700">🏦 Cuenta Originante:</label>
-              <input type="text" id="filtroHistorialCuenta" oninput="renderHistorial()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
+              <input type="text" id="filtroHistorialCuenta" oninput="renderHistorialDebounce()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
             </div>
             <div class="space-y-0.5">
               <label class="font-bold text-[11px] block text-gray-700">🔎 CUIT / Beneficiario / Lote / CBU:</label>
-              <input type="text" id="filtroHistorialGeneral" oninput="renderHistorial()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
+              <input type="text" id="filtroHistorialGeneral" oninput="renderHistorialDebounce()" class="font-mono text-xs border border-gray-300 px-2 py-1 bg-white w-full rounded" />
             </div>
           </div>
 
@@ -1303,6 +1303,8 @@
     let loteGaliciaActualId = null;
     let lotesConsolidados = [];
     let historialPagos = [];
+    let limiteFilasHistorial = 150;
+    let timerFiltroHistorial = null;
     let contadorLotes = 1;
     let contadorManuales = 1;
     let contadorGalicia = 1;
@@ -1654,6 +1656,7 @@
     }
 
     let ultimoRefreshHistorialTs = 0;
+    let firmaNubeHistorial = null;
 
     const usuariosPortalNombres = {};
     let usuarioPortalRegistrado = false;
@@ -1720,7 +1723,13 @@
       if (!supabaseClient || !supabaseUser) return;
       if (Date.now() - ultimoRefreshHistorialTs < 15000) return;
       try {
+        // Chequeo liviano: si no cambió nada en la nube (cantidad + última modificación), no bajamos todo de nuevo
+        const { data: ult, count, error: errUlt } = await supabaseClient
+          .from('historial_pagos').select('updated_at', { count: 'exact' }).order('updated_at', { ascending: false }).limit(1);
+        const firma = errUlt ? null : `${count}|${ult && ult[0] ? ult[0].updated_at : ''}`;
+        if (firma && firma === firmaNubeHistorial) { ultimoRefreshHistorialTs = Date.now(); return; }
         const todosPagos = await traerTodoHistorialCompartido();
+        if (firma) firmaNubeHistorial = firma;
         historialPagos = todosPagos.map(row => ({
           id: row.id,
           fecha: row.fecha || '',
@@ -3051,7 +3060,13 @@
       return filtrados;
     }
 
+    const cacheFechasObj = new Map();
     function convertirFechaAObj(fechaStr) {
+      let c = cacheFechasObj.get(fechaStr);
+      if (!c) { c = convertirFechaAObjRaw(fechaStr); cacheFechasObj.set(fechaStr, c); }
+      return c;
+    }
+    function convertirFechaAObjRaw(fechaStr) {
       if (!fechaStr || !fechaStr.includes('/')) return new Date(0);
       const partes = fechaStr.split('/');
       if (partes.length < 3) return new Date(0);
@@ -3672,7 +3687,9 @@
       }
 
       let fechaAnterior = null;
-      tbody.innerHTML = filtrados.map((item) => {
+      const totalFiltrados = filtrados.length;
+      const filasAMostrar = filtrados.slice(0, limiteFilasHistorial);
+      tbody.innerHTML = filasAMostrar.map((item) => {
         let esNuevaFecha = (ordenHistorialCampo === 'fecha' && fechaAnterior !== null && fechaAnterior !== item.fecha);
         fechaAnterior = item.fecha;
 
@@ -3717,9 +3734,18 @@
             </td>
           </tr>
         `;
-      }).join('');
+      }).join('') + (totalFiltrados > filasAMostrar.length
+        ? `<tr><td colspan="9" class="text-center py-2"><button type="button" onclick="mostrarMasFilasHistorial()" class="ios-btn-blue text-[11px] font-bold px-3 py-1 rounded">Mostrar ${Math.min(150, totalFiltrados - filasAMostrar.length)} más (mostrando ${filasAMostrar.length} de ${totalFiltrados}) — usá los filtros para acotar</button></td></tr>`
+        : '');
 
       actualizarBarraSeleccionHistorial(filtrados);
+    }
+
+    function mostrarMasFilasHistorial() { limiteFilasHistorial += 150; renderHistorial(); }
+    function renderHistorialDebounce() {
+      limiteFilasHistorial = 150;
+      clearTimeout(timerFiltroHistorial);
+      timerFiltroHistorial = setTimeout(renderHistorial, 250);
     }
 
     function abrirDetallePagoHistorial(id) {
