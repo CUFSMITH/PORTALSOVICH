@@ -3742,7 +3742,23 @@
         <div style="font-weight:800;font-size:14px;color:#1e3a8a;margin-bottom:8px">📄 Detalle del pago</div>
         ${fila('Beneficiario', it.beneficiario)}${fila('Importe', imp)}${fila('Fecha', it.fecha)}${fila('Lote', it.lote)}${fila('CUIT', it.cuit)}${fila('Cuenta', it.cuenta)}
         ${fila('👤 Cargado por', quien)}${cuando ? fila('Última modificación', cuando) : ''}
-        <div style="text-align:right;margin-top:12px"><button onclick="document.getElementById('modalDetallePagoHist').remove()" style="padding:5px 14px;border-radius:6px;background:#1e40af;color:#fff;font-weight:700">Cerrar</button></div></div>`;
+        <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;margin-top:12px">
+          <button id="detBtnComprobante" style="padding:5px 10px;border-radius:6px;background:#2563eb;color:#fff;font-weight:700">📑 Comprobante</button>
+          <button id="detBtnOdoo" style="padding:5px 10px;border-radius:6px;background:#7c3aed;color:#fff;font-weight:700">🟣 Subir a Odoo</button>
+          <button id="detBtnEditar" style="padding:5px 10px;border-radius:6px;background:#d97706;color:#fff;font-weight:700">✏️ Editar</button>
+          <button id="detBtnEliminar" style="padding:5px 10px;border-radius:6px;background:#dc2626;color:#fff;font-weight:700">🗑️ Eliminar</button>
+          <button onclick="document.getElementById('modalDetallePagoHist').remove()" style="padding:5px 10px;border-radius:6px;background:#6b7280;color:#fff;font-weight:700">Cerrar</button>
+        </div></div>`;
+      const cerrarDet = () => { const m = document.getElementById('modalDetallePagoHist'); if (m) m.remove(); };
+      const esGal = esItemGaliciaHistorial(it);
+      document.getElementById('detBtnComprobante').onclick = (ev) => {
+        const b = ev.currentTarget;
+        cerrarDet();
+        dispararDescargaComprobante(b, it.lote || '', it.fecha || '', it.cuit || '', it.beneficiario || '', it.cuenta || '', it.importe || '', esGal ? 'galicia' : 'interbanking');
+      };
+      document.getElementById('detBtnOdoo').onclick = () => { cerrarDet(); subirSeleccionadosAOdoo([it]); };
+      document.getElementById('detBtnEditar').onclick = () => { cerrarDet(); abrirModalEditarHistorial(it.id); };
+      document.getElementById('detBtnEliminar').onclick = () => { cerrarDet(); eliminarRegistroHistorial(it.id); };
     }
 
     async function refrescarEstadoOdoo() {
@@ -3796,8 +3812,8 @@
       refrescarEstadoOdoo();
     }
 
-    async function subirSeleccionadosAOdoo() {
-      const itemsSel = historialPagos.filter(it => seleccionadosHistorial.has(String(it.id)));
+    async function subirSeleccionadosAOdoo(itemsForzados = null) {
+      const itemsSel = Array.isArray(itemsForzados) ? itemsForzados : historialPagos.filter(it => seleccionadosHistorial.has(String(it.id)));
       if (itemsSel.length === 0) return alert('Seleccioná al menos un pago del historial.');
       const mkPago = it => ({
         lote: it.lote || '', fecha: it.fecha || '', cuit: it.cuit || '', beneficiario: it.beneficiario || '',
@@ -3842,7 +3858,7 @@
         ok.forEach(x => { txt += `\n✅ ${x.beneficiario}: ${x.mensaje}` + (x.estado_comprobante ? ` (Estado comprobante: ${x.estado_comprobante})` : ''); });
         mal.forEach(x => { txt += `\n❌ ${x.beneficiario}: ${x.mensaje || 'No se pudo subir.'}`; });
         alert(txt);
-        if (mal.length === 0) limpiarSeleccionHistorial();
+        if (mal.length === 0 && !Array.isArray(itemsForzados)) limpiarSeleccionHistorial();
       } catch (err) {
         const msg = (err && err.message) ? err.message : String(err);
         if (/failed to fetch/i.test(msg)) alert('❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).');
