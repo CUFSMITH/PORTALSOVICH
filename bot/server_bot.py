@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-8"
+BOT_VERSION = "2026.12.16-9"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1387,6 +1387,88 @@ def _odoo_subir_lote_sync(pagos) -> dict:
             resultados.append({"beneficiario": norm["proveedor_limpio"], "cuit": norm["cuit_limpio"], "ok": False,
                                "mensaje": f"Error en Odoo: {str(e)[-200:]}"})
     return {"ok": True, "resultados": resultados}
+
+
+
+
+class OdooFechaRequest(BaseModel):
+    fecha: str
+
+
+def _odoo_pagos_sin_comprobante_sync(fecha_raw: str) -> dict:
+    cfg = _odoo_leer_config()
+    if not cfg.get("api_key"):
+        return {"ok": False, "error": "Odoo no está configurado. Cargá tu API en ⚙️ Ajustes."}
+    prueba = _odoo_probar_conexion(cfg)
+    if not prueba.get("ok"):
+        return {"ok": False, "error": prueba.get("error", "Sin conexión con Odoo")}
+
+    fecha_ddmmyyyy = _formatear_fecha_ddmmyyyy(fecha_raw)
+    fecha_iso = datetime.strptime(fecha_ddmmyyyy, "%d/%m/%Y").strftime("%Y-%m-%d")
+
+    cfg["url"], cfg["db"] = prueba["url"], prueba["db"]
+    uid = prueba["uid"]
+    obj = xmlrpc.client.ServerProxy(f"{cfg['url']}/xmlrpc/2/object", allow_none=True)
+
+    def call(model, method, *args, **kw):
+        return obj.execute_kw(cfg["db"], uid, cfg["api_key"], model, method, list(args), kw)
+
+    pagos = call(
+        "account.payment",
+        "search_read",
+        [("date", "=", fecha_iso), ("payment_type", "=", "outbound")],
+        fields=["id", "name", "date", "amount", "partner_id", "state"],
+        limit=200,
+        order="id desc",
+    )
+    if not pagos:
+        return {"ok": True, "fecha": fecha_ddmmyyyy, "total_odoo": 0, "sin_comprobante": []}
+
+    ids = [p["id"] for p in pagos]
+    adjs = call(
+        "ir.attachment",
+        "search_read",
+        [("res_model", "=", "account.payment"), ("res_id", "in", ids)],
+        fields=["res_id"],
+    )
+    con_adj = {a["res_id"] for a in adjs}
+
+    faltantes = [p for p in pagos if p["id"] not in con_adj]
+    partner_ids = list({p["partner_id"][0] for p in faltantes if isinstance(p.get("partner_id"), (list, tuple)) and p["partner_id"]})
+    cuits_map = {}
+    if partner_ids:
+        for pr in call("res.partner", "read", partner_ids, fields=["id", "vat", "name"]):
+            cuits_map[pr["id"]] = re.sub(r"\D", "", pr.get("vat") or "")
+
+    resultado = []
+    for p in faltantes:
+        pid = p["partner_id"][0] if isinstance(p.get("partner_id"), (list, tuple)) and p["partner_id"] else None
+        pnom = p["partner_id"][1] if isinstance(p.get("partner_id"), (list, tuple)) and len(p["partner_id"]) > 1 else ""
+        resultado.append({
+            "pago_id": p["id"],
+            "numero": p.get("name") or "",
+            "fecha": fecha_ddmmyyyy,
+            "cuit": cuits_map.get(pid, ""),
+            "beneficiario": pnom,
+            "importe": abs(float(p.get("amount") or 0.0)),
+        })
+
+    return {
+        "ok": True,
+        "fecha": fecha_ddmmyyyy,
+        "total_odoo": len(pagos),
+        "sin_comprobante": resultado,
+    }
+
+
+@app.post("/odoo/pagos-sin-comprobante")
+async def odoo_pagos_sin_comprobante(body: OdooFechaRequest):
+    try:
+        return await asyncio.to_thread(_odoo_pagos_sin_comprobante_sync, body.fecha)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 @app.post("/odoo/subir-comprobantes")

@@ -1096,6 +1096,9 @@
               <button type="button" id="btnAbrirModalComprobantesDia" onclick="abrirModalComprobantesDiaInterbanking()" class="ios-btn text-[10px] font-bold px-2.5 py-1 rounded" title="Descargar y extraer todos los comprobantes de Interbanking de una fecha">
                 📅 Comprobantes del día
               </button>
+              <button type="button" id="btnBuscarSinComprobanteOdoo" onclick="abrirModalSinComprobanteOdoo()" class="ios-btn text-[10px] font-bold px-2.5 py-1 rounded" style="background:#f3e8ff;color:#6b21a8;border-color:#c084fc;" title="Detectar qué pagos de una fecha en Odoo no tienen comprobante adjunto y mostrarlos acá">
+                🔍 Sin comprobante en Odoo
+              </button>
               <button type="button" id="btnDescargarSeleccionadosHistorial" onclick="descargarComprobantesSeleccionadosHistorial()" disabled class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded">
                 📑 Descargar Comprobantes
               </button>
@@ -1120,7 +1123,11 @@
             <div id="chipsSeleccionadosHistorial" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto"></div>
           </div>
 
-          <div class="overflow-x-auto bg-white border border-[#a8b4be] rounded-xl max-h-[500px] shadow-sm">
+                    <div id="bannerFiltroSinComprobanteOdoo" class="hidden flex flex-wrap items-center justify-between gap-2 bg-purple-50 border border-purple-300 text-purple-950 px-3 py-1.5 rounded-lg text-[11px]">
+            <span id="textoFiltroSinComprobanteOdoo" class="font-bold"></span>
+            <button type="button" onclick="limpiarFiltroSinComprobanteOdoo()" class="ios-btn text-[10px] font-bold px-2 py-0.5 rounded">✕ Ver todos</button>
+          </div>
+<div class="overflow-x-auto bg-white border border-[#a8b4be] rounded-xl max-h-[500px] shadow-sm">
             <table class="win-table font-mono">
               <thead>
                 <tr>
@@ -3038,6 +3045,7 @@
       let objHasta = rawFechaHasta ? new Date(rawFechaHasta + 'T23:59:59') : null;
 
       const filtrados = historialPagos.filter(item => {
+        if (idsFiltroSinComprobanteOdoo && !idsFiltroSinComprobanteOdoo.has(String(item.id))) return false;
         const itemDateObj = convertirFechaAObj(item.fecha);
         let cumpleDesde = !objDesde || itemDateObj >= objDesde;
         let cumpleHasta = !objHasta || itemDateObj <= objHasta;
@@ -3982,6 +3990,103 @@
           btn.disabled = false;
           btn.innerHTML = htmlOrig;
         }
+      }
+    }
+
+    let idsFiltroSinComprobanteOdoo = null;
+
+    function limpiarFiltroSinComprobanteOdoo() {
+      idsFiltroSinComprobanteOdoo = null;
+      const b = document.getElementById('bannerFiltroSinComprobanteOdoo');
+      if (b) b.classList.add('hidden');
+      renderHistorial();
+    }
+
+    function abrirModalSinComprobanteOdoo() {
+      let ov = document.getElementById('modalSinCompOdoo');
+      if (ov) ov.remove();
+      const dp = document.getElementById('datePicker');
+      let fechaDef = dp && dp.value ? dp.value : '';
+      if (!fechaDef) {
+        const hoy = new Date();
+        fechaDef = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+      }
+      ov = document.createElement('div');
+      ov.id = 'modalSinCompOdoo';
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;';
+      ov.onclick = e => { if (e.target === ov) ov.remove(); };
+      ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:16px 18px;width:360px;max-width:92vw;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)">
+        <div style="font-weight:800;font-size:14px;color:#6b21a8;margin-bottom:6px">🔍 Pagos sin comprobante en Odoo</div>
+        <div style="color:#4b5563;font-size:11px;margin-bottom:10px">Busca en Odoo los pagos de esa fecha que no tienen ningún archivo adjunto y los muestra acá en el historial para que los subas directo.</div>
+        <label style="display:block;font-weight:700;color:#374151;margin-bottom:4px">Fecha de los pagos en Odoo:</label>
+        <input type="date" id="odooSinCompFechaInput" value="${fechaDef}" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;font-family:monospace;font-weight:700;margin-bottom:12px" />
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" onclick="document.getElementById('modalSinCompOdoo').remove()" style="padding:6px 12px;border-radius:6px;background:#e5e7eb;color:#1f2937;font-weight:700">Cancelar</button>
+          <button type="button" id="btnEjecutarSinCompOdoo" onclick="ejecutarBusquedaSinComprobanteOdoo()" style="padding:6px 14px;border-radius:6px;background:#7c3aed;color:#fff;font-weight:700">🔍 Buscar en Odoo</button>
+        </div>
+      </div>`;
+      document.body.appendChild(ov);
+    }
+
+    async function ejecutarBusquedaSinComprobanteOdoo() {
+      const inp = document.getElementById('odooSinCompFechaInput');
+      const fechaIso = (inp && inp.value ? inp.value : '').trim();
+      if (!fechaIso) return alert('Elegí una fecha.');
+      const btn = document.getElementById('btnEjecutarSinCompOdoo');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Buscando...'; }
+      try {
+        const r = await fetch('http://127.0.0.1:5000/odoo/pagos-sin-comprobante', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fecha: fechaIso })
+        });
+        if (r.status === 404) throw new Error('Actualizá el bot en ⚙️ Ajustes → ⬆️ Actualizar Bot.');
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || d.detail || `Error HTTP ${r.status}`);
+
+        const m = document.getElementById('modalSinCompOdoo'); if (m) m.remove();
+        const faltantes = Array.isArray(d.sin_comprobante) ? d.sin_comprobante : [];
+        if (faltantes.length === 0) {
+          limpiarFiltroSinComprobanteOdoo();
+          alert(`✅ Todos los pagos del ${d.fecha} en Odoo (${d.total_odoo}) ya tienen comprobante adjunto.`);
+          return;
+        }
+
+        const matchedIds = new Set();
+        const noEnHistorial = [];
+        faltantes.forEach(f => {
+          const cuitF = String(f.cuit || '').replace(/\D/g, '');
+          const impF = Number(f.importe || 0);
+          const cands = historialPagos.filter(it => {
+            const cuitH = String(it.cuit || '').replace(/\D/g, '');
+            const impH = parsearImporteANumero(it.importe);
+            return cuitF && cuitH === cuitF && Math.abs(impH - impF) < 0.05;
+          });
+          if (cands.length > 0) {
+            const exactFecha = cands.find(it => String(it.fecha || '').trim() === d.fecha);
+            const elegido = exactFecha || cands[0];
+            matchedIds.add(String(elegido.id));
+            seleccionadosHistorial.add(String(elegido.id));
+          } else {
+            noEnHistorial.push(`${f.numero} - ${f.beneficiario} ($${impF.toLocaleString('es-AR', {minimumFractionDigits:2})})`);
+          }
+        });
+
+        idsFiltroSinComprobanteOdoo = matchedIds;
+        const ban = document.getElementById('bannerFiltroSinComprobanteOdoo');
+        const txt = document.getElementById('textoFiltroSinComprobanteOdoo');
+        if (ban && txt) {
+          txt.textContent = `🟣 Odoo ${d.fecha}: ${faltantes.length} pago(s) sin comprobante · ${matchedIds.size} encontrados y seleccionados en el historial.`;
+          ban.classList.remove('hidden');
+        }
+        limiteFilasHistorial = 150;
+        renderHistorial();
+
+        if (noEnHistorial.length > 0) {
+          alert(`🟣 Encontrados ${faltantes.length} pagos sin comprobante en Odoo (${d.fecha}).\n\n${matchedIds.size} ya están seleccionados en el historial.\n\nNo encontrados en el historial local (${noEnHistorial.length}):\n• ${noEnHistorial.slice(0, 10).join('\n• ')}`);
+        }
+      } catch (e) {
+        alert('❌ ' + (e.message || e));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔍 Buscar en Odoo'; }
       }
     }
 
