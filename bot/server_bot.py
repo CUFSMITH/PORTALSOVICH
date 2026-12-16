@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-1"
+BOT_VERSION = "2026.12.16-2"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1218,7 +1218,7 @@ async def odoo_estado():
     if not cfg.get("api_key"):
         return {"ok": True, "configurado": False}
     res = await asyncio.to_thread(_odoo_probar_conexion, cfg)
-    return {"ok": True, "configurado": True, "conexion": res, "url": cfg.get("url", ""), "usuario": cfg.get("usuario", "")}
+    return {"ok": True, "configurado": True, "conexion": res, "url": cfg.get("url", ""), "usuario": cfg.get("usuario", ""), "db": cfg.get("db", "")}
 
 
 @app.post("/odoo/configurar")

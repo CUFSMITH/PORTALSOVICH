@@ -3797,6 +3797,8 @@
         if (!d.configurado) { msg.textContent = '⚪ Sin configurar'; msg.style.color = '#6b7280'; return; }
         document.getElementById('odooUrl').value = d.url || document.getElementById('odooUrl').value;
         document.getElementById('odooUsuario').value = d.usuario || '';
+        if (d.db) document.getElementById('odooDb').value = d.db;
+        document.getElementById('odooApiKey').placeholder = '•••••••• (guardada en esta PC)';
         if (d.conexion && d.conexion.ok) {
           msg.textContent = `🟢 Conectado como ${d.conexion.nombre} (Odoo ${d.conexion.version})`; msg.style.color = '#15803d';
         } else {
@@ -3893,6 +3895,8 @@
         actualizarBarraSeleccionHistorial();
       }
     }
+
+    window.addEventListener('load', () => { setTimeout(() => { if (typeof refrescarEstadoOdoo === 'function') refrescarEstadoOdoo(); }, 1500); });
 
     function limpiarFiltrosHistorial() {
       document.getElementById('filtroHistorialFechaDesde').value = "";
