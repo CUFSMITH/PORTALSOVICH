@@ -4050,6 +4050,8 @@
           return;
         }
 
+        const fechaObjBuscada = convertirFechaAObj(d.fecha);
+        const maxDiffMs = 2 * 24 * 60 * 60 * 1000;
         const matchedIds = new Set();
         const noEnHistorial = [];
         faltantes.forEach(f => {
@@ -4058,11 +4060,13 @@
           const cands = historialPagos.filter(it => {
             const cuitH = String(it.cuit || '').replace(/\D/g, '');
             const impH = parsearImporteANumero(it.importe);
-            return cuitF && cuitH === cuitF && Math.abs(impH - impF) < 0.05;
+            if (!cuitF || cuitH !== cuitF || Math.abs(impH - impF) >= 0.05) return false;
+            const fechaIt = convertirFechaAObj(it.fecha);
+            return Math.abs(fechaIt.getTime() - fechaObjBuscada.getTime()) <= maxDiffMs;
           });
           if (cands.length > 0) {
-            const exactFecha = cands.find(it => String(it.fecha || '').trim() === d.fecha);
-            const elegido = exactFecha || cands[0];
+            cands.sort((a, b) => Math.abs(convertirFechaAObj(a.fecha) - fechaObjBuscada) - Math.abs(convertirFechaAObj(b.fecha) - fechaObjBuscada));
+            const elegido = cands[0];
             matchedIds.add(String(elegido.id));
             seleccionadosHistorial.add(String(elegido.id));
           } else {
