@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-5"
+BOT_VERSION = "2026.12.16-6"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1398,7 +1398,7 @@ async def odoo_subir_comprobantes(body: OdooSubirRequest):
 # IA ODOO (Gemini API personal en esta PC + herramientas sobre Odoo)
 # =====================================================================
 GEMINI_CONFIG_PATH = os.path.join(BASE_DIR, "gemini_config.json")
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 class GeminiConfigRequest(BaseModel):
