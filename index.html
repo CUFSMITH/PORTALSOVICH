@@ -810,21 +810,6 @@
           </div>
         </fieldset>
 
-        <fieldset class="border border-[#b8c2cc] p-3 rounded-lg bg-white shadow-sm space-y-2">
-          <legend class="font-bold text-xs text-blue-900 px-1.5">📥 3. Descargar TODOS los Comprobantes de una Fecha (Interbanking)</legend>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2 text-xs">
-              <label for="ibDescargaFechaInput" class="font-bold text-gray-700">📅 Fecha:</label>
-              <input type="date" id="ibDescargaFechaInput" class="font-mono text-xs font-bold border border-gray-400 px-2 py-1 rounded bg-white" />
-              <span class="text-[11px] text-gray-500">Busca sin filtrar por lote, descarga el ZIP del día y lo extrae en <code class="font-mono bg-gray-100 px-1 rounded">comprobantes</code>.</span>
-            </div>
-            <button type="button" id="btnDescargarFechaInterbanking" onclick="descargarComprobantesPorFechaInterbanking()" class="ios-btn-blue font-bold text-xs px-3.5 py-1.5 rounded flex items-center gap-1.5">
-              <span>📑</span>
-              <span>Descargar y Extraer Fecha</span>
-            </button>
-          </div>
-        </fieldset>
-
         <div id="resultsContainer" class="hidden space-y-2 border border-amber-300 p-3 bg-amber-50/60 rounded-xl shadow-sm">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-2 bg-white p-2 rounded-lg border">
             <div class="flex items-center gap-2">
@@ -1108,6 +1093,9 @@
               <span id="contadorSeleccionHistorial" class="text-[10px] font-mono bg-blue-100 text-blue-900 px-1.5 py-0.5 rounded font-bold">0 seleccionados</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="btnAbrirModalComprobantesDia" onclick="abrirModalComprobantesDiaInterbanking()" class="ios-btn text-[10px] font-bold px-2.5 py-1 rounded" title="Descargar y extraer todos los comprobantes de Interbanking de una fecha">
+                📅 Comprobantes del día
+              </button>
               <button type="button" id="btnDescargarSeleccionadosHistorial" onclick="descargarComprobantesSeleccionadosHistorial()" disabled class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded">
                 📑 Descargar Comprobantes
               </button>
@@ -3913,19 +3901,30 @@
 
     window.addEventListener('load', () => { setTimeout(() => { if (typeof refrescarEstadoOdoo === 'function') refrescarEstadoOdoo(); }, 1500); });
 
-    function inicializarFechaDescargaInterbanking() {
-      const inp = document.getElementById('ibDescargaFechaInput');
-      if (!inp || inp.value) return;
+    function abrirModalComprobantesDiaInterbanking() {
+      let ov = document.getElementById('modalComprobantesDiaIB');
+      if (ov) ov.remove();
       const dp = document.getElementById('datePicker');
-      if (dp && dp.value) {
-        inp.value = dp.value;
-      } else {
+      let fechaDef = dp && dp.value ? dp.value : '';
+      if (!fechaDef) {
         const hoy = new Date();
-        const yyyy = hoy.getFullYear();
-        const mm = String(hoy.getMonth() + 1).padStart(2, '0');
-        const dd = String(hoy.getDate()).padStart(2, '0');
-        inp.value = `${yyyy}-${mm}-${dd}`;
+        fechaDef = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
       }
+      ov = document.createElement('div');
+      ov.id = 'modalComprobantesDiaIB';
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;';
+      ov.onclick = e => { if (e.target === ov) ov.remove(); };
+      ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:16px 18px;width:360px;max-width:92vw;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)">
+        <div style="font-weight:800;font-size:14px;color:#1e3a8a;margin-bottom:6px">📅 Comprobantes del día (Interbanking)</div>
+        <div style="color:#4b5563;font-size:11px;margin-bottom:10px">Descarga el ZIP completo de la fecha elegida (sin filtrar por lote) y extrae todos los comprobantes en <code style="background:#f3f4f6;padding:1px 4px;border-radius:4px">comprobantes</code>.</div>
+        <label style="display:block;font-weight:700;color:#374151;margin-bottom:4px">Elegí la fecha:</label>
+        <input type="date" id="ibDescargaFechaInput" value="${fechaDef}" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;font-family:monospace;font-weight:700;margin-bottom:12px" />
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" onclick="document.getElementById('modalComprobantesDiaIB').remove()" style="padding:6px 12px;border-radius:6px;background:#e5e7eb;color:#1f2937;font-weight:700">Cancelar</button>
+          <button type="button" id="btnDescargarFechaInterbanking" onclick="descargarComprobantesPorFechaInterbanking()" style="padding:6px 14px;border-radius:6px;background:#1d4ed8;color:#fff;font-weight:700">📑 Descargar y Extraer</button>
+        </div>
+      </div>`;
+      document.body.appendChild(ov);
     }
 
     async function descargarComprobantesPorFechaInterbanking() {
@@ -3946,6 +3945,7 @@
         btn.innerHTML = '⏳ Descargando...';
       }
 
+      const mDia = document.getElementById('modalComprobantesDiaIB'); if (mDia) mDia.remove();
       iniciarModalProgreso(`Interbanking — Todos los comprobantes del ${fechaMostrar}`);
       try {
         const resp = await fetchBotConDesbloqueo409('http://127.0.0.1:5000/descargar-comprobantes-fecha', {
@@ -3984,8 +3984,6 @@
         }
       }
     }
-
-    window.addEventListener('DOMContentLoaded', inicializarFechaDescargaInterbanking);
 
     function limpiarFiltrosHistorial() {
       document.getElementById('filtroHistorialFechaDesde').value = "";
