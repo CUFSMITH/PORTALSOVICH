@@ -585,7 +585,7 @@
 
     <div class="flex-1 flex flex-col p-2 space-y-1.5 overflow-hidden bg-[#eef2f5]">
       
-      <nav class="grid grid-cols-3 gap-1 shrink-0">
+      <nav class="grid grid-cols-2 gap-1 shrink-0">
         <button id="nav-verificador" onclick="cambiarSeccion('verificador')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Interbanking">
           🔍 Interb.
         </button>
@@ -594,9 +594,6 @@
         </button>
         <button id="nav-historial" onclick="cambiarSeccion('historial')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Historial">
           📜 Historial
-        </button>
-        <button id="nav-ia-odoo" onclick="cambiarSeccion('ia-odoo')" class="col-span-2 ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Asistente IA para Odoo">
-          ✨ IA Odoo
         </button>
         <button id="nav-ajustes" onclick="cambiarSeccion('ajustes')" class="ios-btn text-[11px] py-1 px-1 text-center truncate font-bold" title="Ajustes">
           ⚙️ Ajustes
@@ -1152,34 +1149,6 @@
     <!-- ========================================== -->
     <!-- SECCIÓN 4: AJUSTES Y MONITOR DE SALDOS     -->
     <!-- ========================================== -->
-    <!-- SECCIÓN IA ODOO -->
-    <section id="sec-ia-odoo" class="ios-window space-y-3 hidden">
-      <div class="ios-title-bar">
-        <div class="flex items-center gap-2">
-          <span>✨</span>
-          <span>Asistente IA para Odoo (Gemini)</span>
-        </div>
-        <button type="button" onclick="limpiarChatIaOdoo()" class="ios-btn text-[10px] font-bold px-2 py-0.5">🧹 Limpiar chat</button>
-      </div>
-      <div class="p-3 space-y-2.5 bg-[#f7f9fa]">
-        <div class="flex flex-wrap gap-1.5 text-[10px]">
-          <button type="button" onclick="enviarEjemploIaOdoo('Mostrame los últimos 10 pagos cargados en Odoo')" class="ios-btn px-2 py-1 rounded">📋 Últimos 10 pagos</button>
-          <button type="button" onclick="enviarEjemploIaOdoo('Buscá los pagos de hoy en Odoo')" class="ios-btn px-2 py-1 rounded">📅 Pagos de hoy</button>
-          <button type="button" onclick="enviarEjemploIaOdoo('Buscá el proveedor ...')" class="ios-btn px-2 py-1 rounded">🔍 Buscar proveedor</button>
-        </div>
-        <div id="iaOdooMensajes" class="bg-white border border-[#a8b4be] rounded-lg p-3 h-80 overflow-y-auto space-y-2 text-xs">
-          <div class="bg-blue-50 border border-blue-200 text-blue-950 rounded-lg p-2.5">
-            👋 <b>¡Hola!</b> Soy tu asistente de Odoo. Podés pedirme que busque pagos, proveedores, adjuntos o que suba un comprobante.<br/>
-            <span class="text-[10px] text-blue-700">Si no configuraste tu API Key todavía, pegala en <b>⚙️ Ajustes → ✨ IA Odoo (API Key de Gemini)</b>.</span>
-          </div>
-        </div>
-        <div class="flex gap-2">
-          <input type="text" id="iaOdooInput" onkeydown="if(event.key==='Enter'){ event.preventDefault(); enviarMensajeIaOdoo(); }" class="flex-1 border border-gray-400 rounded-lg px-3 py-1.5 text-xs bg-white" placeholder="Ej: Buscame los pagos de Del Castelar de esta semana..." />
-          <button type="button" id="btnEnviarIaOdoo" onclick="enviarMensajeIaOdoo()" class="ios-btn-blue font-bold text-xs px-4 py-1.5 rounded-lg">Enviar</button>
-        </div>
-      </div>
-    </section>
-
     <section id="sec-ajustes" class="ios-window space-y-3 hidden">
       <div class="ios-title-bar">
         <div class="flex items-center gap-1.5">
@@ -1273,22 +1242,6 @@
             <span id="odooEstadoMsg" class="text-[11px] text-gray-600">Consultando...</span>
           </div>
           <div class="text-[10px] text-gray-500 mt-1">La clave se guarda solo en el bot de esta PC (nunca en la nube ni en GitHub). Cada compañero carga la suya.</div>
-        </fieldset>
-
-        <!-- API Key de Gemini para IA Odoo -->
-        <fieldset class="border border-[#a8b4be] bg-white p-3 rounded-xl shadow-sm">
-          <legend class="font-bold text-xs text-blue-900 px-1.5">✨ IA Odoo (API Key de Gemini)</legend>
-          <div class="flex flex-wrap items-end gap-2 text-xs">
-            <label class="flex-1 min-w-[220px] font-bold text-gray-700">API Key de Google AI Studio
-              <input id="geminiApiKey" type="password" autocomplete="new-password" placeholder="AIza..." class="w-full border border-gray-300 rounded px-2 py-1 font-normal" />
-            </label>
-            <button type="button" onclick="guardarConexionGemini()" class="ios-btn-green font-bold text-xs px-3 py-1.5 rounded">💾 Guardar y probar</button>
-            <button type="button" onclick="desconectarGemini()" class="ios-btn-red font-bold text-xs px-3 py-1.5 rounded">Desconectar</button>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 mt-1.5">
-            <span id="geminiEstadoMsg" class="text-[11px] text-gray-600">Consultando...</span>
-            <span class="text-[10px] text-gray-500">Se guarda solo en el bot de esta PC (<code class="font-mono">gemini_config.json</code>). Gratis en <code class="font-mono">aistudio.google.com</code>.</span>
-          </div>
         </fieldset>
 
         <!-- Barra de progreso en vivo -->
@@ -1990,7 +1943,6 @@
       document.getElementById('sec-verificador').classList.add('hidden');
       document.getElementById('sec-historial').classList.add('hidden');
       document.getElementById('sec-ajustes').classList.add('hidden');
-      const secIa = document.getElementById('sec-ia-odoo'); if (secIa) secIa.classList.add('hidden');
       
       if (seccion === 'galicia') {
         document.getElementById('sec-galicia').classList.remove('hidden');
@@ -1998,13 +1950,10 @@
         document.getElementById('sec-historial').classList.remove('hidden');
         renderHistorial();
         refrescarHistorialCompartidoSiCorresponde();
-      } else if (seccion === 'ia-odoo') {
-        const secIa = document.getElementById('sec-ia-odoo'); if (secIa) secIa.classList.remove('hidden');
       } else if (seccion === 'ajustes' || seccion === 'saldos') {
         document.getElementById('sec-ajustes').classList.remove('hidden');
         inicializarSeccionSaldos();
         if (typeof refrescarEstadoOdoo === 'function') refrescarEstadoOdoo();
-        if (typeof refrescarEstadoGemini === 'function') refrescarEstadoGemini();
       } else {
         document.getElementById('sec-verificador').classList.remove('hidden');
       }
@@ -4033,147 +3982,6 @@
           btn.disabled = false;
           btn.innerHTML = htmlOrig;
         }
-      }
-    }
-
-    let historialChatIaOdoo = [];
-
-    async function refrescarEstadoGemini() {
-      const msg = document.getElementById('geminiEstadoMsg');
-      if (!msg) return;
-      try {
-        const r = await fetch('http://127.0.0.1:5000/ia/estado');
-        if (!r.ok) throw new Error('bot viejo');
-        const d = await r.json();
-        if (!d.configurado) {
-          msg.textContent = '⚪ Sin configurar';
-          msg.style.color = '#6b7280';
-        } else {
-          document.getElementById('geminiApiKey').placeholder = '•••••••• (guardada en esta PC)';
-          msg.textContent = `🟢 Conectada (${d.modelo || 'gemini-2.5-flash'})`;
-          msg.style.color = '#15803d';
-        }
-      } catch (e) {
-        msg.textContent = '⚠️ Actualizá el bot para usar IA Odoo';
-        msg.style.color = '#b45309';
-      }
-    }
-
-    async function guardarConexionGemini() {
-      const msg = document.getElementById('geminiEstadoMsg');
-      const api_key = (document.getElementById('geminiApiKey').value || '').trim();
-      msg.textContent = '⏳ Probando API Key...';
-      msg.style.color = '#1e3a8a';
-      try {
-        const r = await fetch('http://127.0.0.1:5000/ia/configurar', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ api_key })
-        });
-        if (r.status === 404) throw new Error('Actualizá el bot en ⬆️ Actualizar Bot.');
-        const d = await r.json();
-        if (d.ok) {
-          document.getElementById('geminiApiKey').value = '';
-          document.getElementById('geminiApiKey').placeholder = '•••••••• (guardada en esta PC)';
-          msg.textContent = `🟢 Conectada (${d.modelo}). Guardada en esta PC.`;
-          msg.style.color = '#15803d';
-        } else {
-          msg.textContent = '🔴 ' + (d.error || 'Error');
-          msg.style.color = '#b91c1c';
-        }
-      } catch (e) {
-        msg.textContent = '⚠️ ' + e.message;
-        msg.style.color = '#b45309';
-      }
-    }
-
-    async function desconectarGemini() {
-      if (!confirm('¿Borrar la API Key de Gemini guardada en esta PC?')) return;
-      try { await fetch('http://127.0.0.1:5000/ia/desconectar', { method: 'POST' }); } catch (_) {}
-      document.getElementById('geminiApiKey').value = '';
-      document.getElementById('geminiApiKey').placeholder = 'AIza...';
-      refrescarEstadoGemini();
-    }
-
-    function limpiarChatIaOdoo() {
-      historialChatIaOdoo = [];
-      const box = document.getElementById('iaOdooMensajes');
-      if (box) box.innerHTML = `<div class="bg-blue-50 border border-blue-200 text-blue-950 rounded-lg p-2.5">👋 Chat limpio. Escribí tu consulta para Odoo.</div>`;
-    }
-
-    function enviarEjemploIaOdoo(txt) {
-      const inp = document.getElementById('iaOdooInput');
-      if (!inp) return;
-      inp.value = txt;
-      if (!txt.endsWith('...')) enviarMensajeIaOdoo();
-      else inp.focus();
-    }
-
-    function _agregarBurbujaIaOdoo(quien, texto, accionPendiente = null) {
-      const box = document.getElementById('iaOdooMensajes');
-      if (!box) return;
-      const div = document.createElement('div');
-      div.className = quien === 'user'
-        ? 'bg-slate-100 border border-slate-300 text-slate-900 rounded-lg p-2 ml-8'
-        : 'bg-purple-50 border border-purple-200 text-purple-950 rounded-lg p-2.5 mr-6 whitespace-pre-wrap';
-      div.textContent = texto;
-      if (accionPendiente) {
-        const bar = document.createElement('div');
-        bar.className = 'flex gap-2 mt-2';
-        const bOk = document.createElement('button');
-        bOk.className = 'ios-btn-green text-[11px] font-bold px-3 py-1 rounded';
-        bOk.textContent = '✅ Confirmar';
-        bOk.onclick = async () => {
-          bOk.disabled = true;
-          bOk.textContent = '⏳ Ejecutando...';
-          try {
-            const r = await fetch('http://127.0.0.1:5000/ia/odoo-confirmar', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(accionPendiente)
-            });
-            const d = await r.json();
-            bar.remove();
-            _agregarBurbujaIaOdoo('model', d.ok ? d.mensaje : ('❌ ' + (d.error || 'Error')));
-          } catch (e) {
-            _agregarBurbujaIaOdoo('model', '❌ Error: ' + e.message);
-          }
-        };
-        const bNo = document.createElement('button');
-        bNo.className = 'ios-btn text-[11px] font-bold px-3 py-1 rounded';
-        bNo.textContent = 'Cancelar';
-        bNo.onclick = () => { bar.remove(); _agregarBurbujaIaOdoo('model', 'Acción cancelada.'); };
-        bar.appendChild(bOk);
-        bar.appendChild(bNo);
-        div.appendChild(bar);
-      }
-      box.appendChild(div);
-      box.scrollTop = box.scrollHeight;
-    }
-
-    async function enviarMensajeIaOdoo() {
-      const inp = document.getElementById('iaOdooInput');
-      const btn = document.getElementById('btnEnviarIaOdoo');
-      const msg = (inp && inp.value ? inp.value : '').trim();
-      if (!msg) return;
-      inp.value = '';
-      _agregarBurbujaIaOdoo('user', msg);
-      if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
-      try {
-        const r = await fetch('http://127.0.0.1:5000/ia/odoo-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mensaje: msg, historial: historialChatIaOdoo })
-        });
-        if (r.status === 404) throw new Error('Actualizá el bot en ⚙️ Ajustes → ⬆️ Actualizar Bot.');
-        const d = await r.json();
-        if (!d.ok) {
-          _agregarBurbujaIaOdoo('model', '❌ ' + (d.error || 'Error'));
-        } else {
-          historialChatIaOdoo.push({ role: 'user', text: msg });
-          historialChatIaOdoo.push({ role: 'model', text: d.respuesta });
-          _agregarBurbujaIaOdoo('model', d.respuesta, d.requiere_confirmacion ? d.accion_pendiente : null);
-        }
-      } catch (e) {
-        _agregarBurbujaIaOdoo('model', '⚠️ ' + e.message);
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Enviar'; }
       }
     }
 
