@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-11"
+BOT_VERSION = "2026.12.16-12"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3660,13 +3660,21 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
                 boton_aut = btn
                 frame_boton = ctx
 
-    if frame_tabla is not None and boton_aut is not None:
+    if boton_aut is not None:
         return {
             "estado": "listo",
             "frame_tabla": frame_tabla,
             "frame_boton": frame_boton,
             "boton": boton_aut,
         }
+
+    for ctx in contextos:
+        try:
+            link_ver = ctx.get_by_role("link", name=re.compile(r"^Ver$", re.I)).first
+            if await link_ver.is_visible():
+                return {"estado": "ver_pendiente", "link_ver": link_ver}
+        except Exception:
+            pass
 
     return {"estado": "cargando"}
 
@@ -3792,6 +3800,13 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     while time.time() - inicio_sib < 11.0:
                         await verificar_cancelado()
                         estado_sib = await _inspeccionar_sib1_autorizaciones(sib_page)
+                        if estado_sib["estado"] == "ver_pendiente":
+                            try:
+                                await estado_sib["link_ver"].click()
+                                await asyncio.sleep(1.0)
+                            except Exception:
+                                pass
+                            continue
                         if estado_sib["estado"] != "cargando":
                             break
                         await asyncio.sleep(0.6)
