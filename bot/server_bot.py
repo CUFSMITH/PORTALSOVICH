@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-10"
+BOT_VERSION = "2026.12.16-11"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1279,6 +1279,29 @@ def _odoo_buscar_archivo_comprobante(base_nombre: str) -> Optional[str]:
     return max(pdfs or cands, key=os.path.getmtime)
 
 
+def _pdf_esta_en_blanco(datos: bytes) -> bool:
+    """Detecta si un PDF está en blanco (sin texto ni imágenes/formularios dibujados)."""
+    import zlib
+    if not datos or len(datos) < 800:
+        return True
+    if not datos.lstrip().startswith(b"%PDF"):
+        return False
+    streams = re.findall(rb"stream\r?\n(.*?)\r?\nendstream", datos, re.S)
+    if not streams:
+        return True
+    tiene_contenido = False
+    for st in streams:
+        raw = st
+        try:
+            raw = zlib.decompress(st)
+        except Exception:
+            pass
+        if re.search(rb"\b(Tj|TJ|Do)\b", raw):
+            tiene_contenido = True
+            break
+    return not tiene_contenido
+
+
 def _odoo_subir_uno(cfg: dict, uid: int, obj, norm: dict) -> dict:
     import base64
     db, key = cfg["db"], cfg["api_key"]
@@ -1350,7 +1373,13 @@ def _odoo_subir_uno(cfg: dict, uid: int, obj, norm: dict) -> dict:
         res.update({"ok": True, "ya_subido": True, "mensaje": f"Ya estaba adjunto en {pago['name']}."})
     else:
         with open(ruta, "rb") as f:
-            datos_b64 = base64.b64encode(f.read()).decode()
+            datos_raw = f.read()
+        if ruta.lower().endswith(".pdf") and _pdf_esta_en_blanco(datos_raw):
+            res["ok"] = False
+            res["en_blanco"] = True
+            res["mensaje"] = "⚠️ El comprobante PDF está en blanco (suele pasar cuando el pago no se realizó). No se subió a Odoo: chequeá que haya salido."
+            return res
+        datos_b64 = base64.b64encode(datos_raw).decode()
         att_id = call("ir.attachment", "create", {
             "name": nombre_adj, "datas": datos_b64, "res_model": "account.payment", "res_id": pago["id"],
             "mimetype": "application/pdf" if ruta.lower().endswith(".pdf") else "application/octet-stream",
