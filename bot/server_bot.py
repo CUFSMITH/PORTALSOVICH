@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-2"
+BOT_VERSION = "2026.12.16-3"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -2695,6 +2695,349 @@ async def descargar_comprobantes_lote_api(body: LoteComprobantesRequest):
             raise HTTPException(status_code=499, detail="Descarga múltiple cancelada por el usuario.")
         except Exception as e:
             logger.error("Error en /descargar-comprobantes-lote: %s\n%s", e, traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+        finally:
+            limpiar_tarea_activa()
+            estado_global["proceso_activo"] = False
+            estado_global["solicitando_token"] = False
+            estado_global["token_ingresado"] = None
+
+
+
+
+class ComprobantesFechaRequest(BaseModel):
+    fecha: str
+    fecha_hasta: Optional[str] = None
+
+
+def _formatear_fecha_ddmmyyyy(raw: str) -> str:
+    txt = (raw or "").strip()
+    if not txt:
+        raise ValueError("Tenés que indicar una fecha válida.")
+    m_iso = re.match(r"^(\d{4})[/\-](\d{1,2})[/\-](\d{1,2})$", txt)
+    if m_iso:
+        y, m, d = m_iso.group(1), m_iso.group(2).zfill(2), m_iso.group(3).zfill(2)
+        fecha_str = f"{d}/{m}/{y}"
+    else:
+        partes = [p.strip() for p in re.split(r"[/\-]", txt) if p.strip()]
+        if len(partes) != 3:
+            raise ValueError(f"Formato de fecha inválido: '{txt}'.")
+        d, m, y = partes[0].zfill(2), partes[1].zfill(2), partes[2]
+        if len(y) == 2:
+            y = f"20{y}"
+        fecha_str = f"{d}/{m}/{y}"
+    datetime.strptime(fecha_str, "%d/%m/%Y")
+    return fecha_str
+
+
+def extraer_zip_comprobantes_fecha(ruta_zip: str, carpeta_destino: str, etiqueta_fecha: str) -> list[str]:
+    """
+    Extrae todos los comprobantes contenidos en el ZIP descargado por fecha
+    directamente dentro de carpeta_destino (descomprimiendo también sub-ZIPs si hubiera)
+    y elimina el archivo .zip temporal.
+    """
+    import io
+
+    if not os.path.exists(ruta_zip):
+        raise Exception("No se encontró el archivo ZIP descargado para descomprimir.")
+
+    archivos_extraidos: list[str] = []
+    usados: set[str] = set()
+
+    def _guardar_entrada(nombre_orig: str, contenido: bytes, idx_ref: int) -> None:
+        orig_limpio = limpiar_nombre_archivo(os.path.basename(nombre_orig))
+        stem, ext = os.path.splitext(orig_limpio)
+        ext = ext or ".pdf"
+        nombre_stem = stem if stem else f"Comprobante_{etiqueta_fecha}_{idx_ref}"
+        candidato_key = f"{nombre_stem.lower()}{ext.lower()}"
+        if candidato_key in usados:
+            n = 2
+            while f"{nombre_stem.lower()}_{n}{ext.lower()}" in usados:
+                n += 1
+            nombre_stem = f"{nombre_stem}_{n}"
+            candidato_key = f"{nombre_stem.lower()}{ext.lower()}"
+        usados.add(candidato_key)
+        ruta_salida = escribir_archivo_seguro(carpeta_destino, nombre_stem, ext, contenido)
+        archivos_extraidos.append(os.path.abspath(ruta_salida))
+
+    if zipfile.is_zipfile(ruta_zip):
+        with zipfile.ZipFile(ruta_zip, "r") as zf:
+            entradas = [
+                info
+                for info in zf.infolist()
+                if not info.is_dir()
+                and not info.filename.startswith("__MACOSX/")
+                and os.path.basename(info.filename)
+            ]
+            if not entradas:
+                raise Exception("El archivo ZIP descargado desde Interbanking estaba vacío.")
+
+            contador = 0
+            for info in entradas:
+                datos = zf.read(info.filename)
+                ext_info = os.path.splitext(info.filename)[1].lower()
+                if ext_info == ".zip" and zipfile.is_zipfile(io.BytesIO(datos)):
+                    with zipfile.ZipFile(io.BytesIO(datos), "r") as sub_zf:
+                        for sub_info in sub_zf.infolist():
+                            if sub_info.is_dir() or sub_info.filename.startswith("__MACOSX/") or not os.path.basename(sub_info.filename):
+                                continue
+                            contador += 1
+                            _guardar_entrada(sub_info.filename, sub_zf.read(sub_info.filename), contador)
+                else:
+                    contador += 1
+                    _guardar_entrada(info.filename, datos, contador)
+
+        try:
+            os.remove(ruta_zip)
+            logger.info("ZIP masivo por fecha eliminado tras extraer %d archivo(s): %s", len(archivos_extraidos), ruta_zip)
+        except Exception as rm_err:
+            logger.warning("No se pudo eliminar el ZIP temporal %s: %s", ruta_zip, rm_err)
+
+        return archivos_extraidos
+
+    with open(ruta_zip, "rb") as f:
+        contenido_raw = f.read()
+    try:
+        os.remove(ruta_zip)
+    except Exception:
+        pass
+    if contenido_raw[:4] == b"%PDF":
+        ruta_pdf = escribir_archivo_seguro(carpeta_destino, f"Comprobantes_{etiqueta_fecha}", ".pdf", contenido_raw)
+        return [os.path.abspath(ruta_pdf)]
+
+    raise Exception("Interbanking no devolvió un archivo ZIP ni PDF válido para la fecha indicada.")
+
+
+@app.post("/descargar-comprobantes-fecha")
+async def descargar_comprobantes_fecha_api(body: ComprobantesFechaRequest):
+    global estado_global
+
+    if not IB_USUARIO or not IB_PASSWORD:
+        raise HTTPException(
+            status_code=500,
+            detail="Faltan credenciales en el archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
+        )
+
+    try:
+        fecha_desde_str = _formatear_fecha_ddmmyyyy(body.fecha)
+        fecha_hasta_str = _formatear_fecha_ddmmyyyy(body.fecha_hasta) if (body.fecha_hasta or "").strip() else fecha_desde_str
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    etiqueta_fecha = fecha_desde_str.replace("/", "-")
+    if fecha_hasta_str != fecha_desde_str:
+        etiqueta_fecha = f"{etiqueta_fecha}_a_{fecha_hasta_str.replace('/', '-')}"
+
+    await asegurar_bot_libre(
+        "Ya hay una descarga o consulta en curso. Esperá a que termine o cancelala primero."
+    )
+
+    async with proceso_lock:
+        registrar_inicio_tarea_activa()
+        estado_global["cancelar_proceso"] = False
+        estado_global["proceso_activo"] = True
+        estado_global["solicitando_token"] = False
+        estado_global["token_ingresado"] = None
+
+        rango_label = fecha_desde_str if fecha_desde_str == fecha_hasta_str else f"{fecha_desde_str} al {fecha_hasta_str}"
+        actualizar_estado(f"Preparando descarga de todos los comprobantes del {rango_label}...", 10)
+        logger.info("Iniciando descarga masiva Interbanking por fecha -> %s", rango_label)
+
+        page = None
+        try:
+            context, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+                "interbanking", {"width": 1366, "height": 768}
+            )
+            dialog_message = ""
+
+            async def handle_dialog(dialog):
+                nonlocal dialog_message
+                dialog_message = dialog.message
+                logger.info("Dialog de Interbanking (por fecha): %s", dialog_message)
+                await dialog.accept()
+
+            page.on("dialog", handle_dialog)
+            try:
+                conectado = False
+                token_ya_enviado = False
+                target = page
+
+                for intento in range(1, 4):
+                    await verificar_cancelado()
+
+                    if intento == 1:
+                        est_actual, frm_actual = await esperar_formulario_sib1(page, timeout_seg=0.5)
+                        if est_actual == "listo":
+                            target = frm_actual
+                            conectado = True
+                            logger.info("Formulario SIB1 ya estaba abierto para descarga por fecha.")
+                            break
+
+                        actualizar_estado("Verificando sesión activa en Interbanking (SIB1)...", 22)
+                        await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                        est_sib, frm_sib = await esperar_formulario_sib1(page, timeout_seg=9.5)
+                        if est_sib == "listo":
+                            target = frm_sib
+                            conectado = True
+                            logger.info("Sesión SIB1 activa reutilizada en descarga por fecha.")
+                            break
+
+                    actualizar_estado(f"Conectando con Interbanking (intento {intento}/3)...", 20 + intento * 8)
+
+                    if intento >= 2:
+                        try:
+                            await page.evaluate("try { sessionStorage.clear(); localStorage.clear(); } catch(e) {}")
+                        except Exception:
+                            pass
+                        try:
+                            await context.clear_cookies()
+                        except Exception:
+                            pass
+                        token_ya_enviado = False
+
+                    url_low = (page.url or "").lower()
+                    if (
+                        "auth.interbanking.com.ar" not in url_low
+                        and not await page.locator("a.buttonOK").first.is_visible()
+                    ):
+                        await navegar_rapido(page, URL_LOGIN, timeout_ms=35000)
+                        est_web = await _esperar_estado_web_interbanking(page, timeout_seg=8.0)
+                    else:
+                        est_web = "login"
+
+                    if est_web != "logueado":
+                        token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                        await verificar_cancelado()
+
+                    actualizar_estado("Accediendo a consulta de comprobantes (SIB1)...", 58)
+                    await navegar_rapido(page, URL_DESTINO_SIB1, timeout_ms=35000)
+                    est_sib2, frm_sib2 = await esperar_formulario_sib1(page, timeout_seg=10.0)
+                    if est_sib2 == "listo":
+                        target = frm_sib2
+                        conectado = True
+                        break
+
+                    if await page.locator("a.buttonOK").first.is_visible():
+                        token_ya_enviado = await manejar_pantalla_seguridad_o_login(page, token_ya_enviado)
+                        continue
+
+                if not conectado:
+                    try:
+                        await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                    except Exception:
+                        pass
+                    raise Exception(f"No se pudo acceder al formulario de Interbanking (SIB1). URL actual: {page.url}")
+
+                await verificar_cancelado()
+                actualizar_estado(f"Limpiando filtros previos y aplicando fecha {rango_label}...", 72)
+
+                # Limpiar Nro de Lote y CUIT Crédito por si quedaron cargados de una búsqueda anterior
+                try:
+                    lote_input = target.locator('input[name*="lote" i], input[name*="Lote" i]').first
+                    if not await lote_input.is_visible():
+                        lote_input = target.locator("text=Nro. de Lote:").locator("xpath=following::input[1]")
+                    if await lote_input.count() > 0:
+                        await lote_input.fill("")
+                except Exception:
+                    pass
+
+                try:
+                    cuit_credito = target.locator('input[name="filtro.cuitCuentaCredito"]')
+                    if await cuit_credito.count() > 0:
+                        await cuit_credito.fill("")
+                except Exception:
+                    pass
+
+                cant_fechas = await aplicar_fechas_en_formulario(target, fecha_desde_str, fecha_hasta_str)
+                logger.info("Descarga por fecha (%s): campos de fecha actualizados = %d", rango_label, cant_fechas)
+                await asyncio.sleep(0.4)
+
+                await verificar_cancelado()
+                actualizar_estado(f"Descargando ZIP con todos los comprobantes del {rango_label}...", 84)
+
+                boton_descarga = target.locator(
+                    'a:has(img[name*="descargarComprobantes" i]), '
+                    'img[name*="descargarComprobantes" i], '
+                    'a:has-text("Descargar Comprobantes")'
+                ).first
+                await boton_descarga.scroll_into_view_if_needed()
+
+                ruta_zip_tmp = os.path.join(
+                    CARPETA_DESCARGAS_TMP,
+                    f"ib_fecha_{etiqueta_fecha}_{int(time.time())}.zip",
+                )
+                inicio_descarga = time.time()
+                try:
+                    async with page.expect_download(timeout=90000) as download_info:
+                        await boton_descarga.click(force=True)
+                    download = await download_info.value
+                    await download.save_as(ruta_zip_tmp)
+                    try:
+                        await download.delete()
+                    except Exception:
+                        pass
+                except asyncio.CancelledError:
+                    raise
+                except Exception as dl_err:
+                    logger.warning("Fallback en descarga por fecha: %s", dl_err)
+                    if dialog_message:
+                        raise Exception(f"Interbanking informó: {dialog_message}")
+
+                    await asyncio.sleep(2.5)
+                    candidatos_tmp = []
+                    for carpeta_chk in (CARPETA_DESCARGAS_TMP, CARPETA_COMPROBANTES):
+                        for f_chk in os.listdir(carpeta_chk):
+                            if f_chk.endswith((".tmp", ".crdownload")):
+                                continue
+                            p_chk = os.path.join(carpeta_chk, f_chk)
+                            if os.path.isfile(p_chk) and os.path.getmtime(p_chk) >= inicio_descarga - 2:
+                                candidatos_tmp.append(p_chk)
+                    if candidatos_tmp:
+                        mas_reciente = max(candidatos_tmp, key=os.path.getmtime)
+                        if mas_reciente != ruta_zip_tmp:
+                            os.replace(mas_reciente, ruta_zip_tmp)
+                    else:
+                        try:
+                            await page.screenshot(path=SCREENSHOT_ERROR, full_page=True)
+                        except Exception:
+                            pass
+                        raise Exception(
+                            f"Interbanking no generó ningún archivo para la fecha {rango_label}. "
+                            "Verificá que haya pagos con comprobante en esa fecha."
+                        )
+
+                actualizar_estado("Extrayendo todos los comprobantes en la carpeta comprobantes...", 94)
+                extraidos = extraer_zip_comprobantes_fecha(ruta_zip_tmp, CARPETA_COMPROBANTES, etiqueta_fecha)
+                cant = len(extraidos)
+                resumen_nombre = (
+                    os.path.basename(extraidos[0])
+                    if cant == 1
+                    else f"{cant} comprobantes del {rango_label} extraídos"
+                )
+                actualizar_estado(f"¡Listo! {cant} comprobante(s) extraídos en comprobantes.", 100)
+                return {
+                    "ok": True,
+                    "cantidad": cant,
+                    "fecha": rango_label,
+                    "nombre_archivo": resumen_nombre,
+                    "ruta_completa": extraidos[0] if extraidos else CARPETA_COMPROBANTES,
+                    "carpeta": CARPETA_COMPROBANTES,
+                    "archivos": [os.path.basename(p) for p in extraidos],
+                }
+            finally:
+                if page is not None:
+                    try:
+                        page.remove_listener("dialog", handle_dialog)
+                    except Exception:
+                        pass
+                await gestor_sesiones.cerrar_pestana_trabajo(page)
+        except asyncio.CancelledError:
+            logger.info("Descarga masiva por fecha cancelada por el usuario.")
+            raise HTTPException(status_code=499, detail="Descarga cancelada por el usuario.")
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Error en /descargar-comprobantes-fecha: %s\n%s", e, traceback.format_exc())
             raise HTTPException(status_code=500, detail=str(e))
         finally:
             limpiar_tarea_activa()

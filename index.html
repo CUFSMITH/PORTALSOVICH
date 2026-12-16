@@ -810,6 +810,21 @@
           </div>
         </fieldset>
 
+        <fieldset class="border border-[#b8c2cc] p-3 rounded-lg bg-white shadow-sm space-y-2">
+          <legend class="font-bold text-xs text-blue-900 px-1.5">📥 3. Descargar TODOS los Comprobantes de una Fecha (Interbanking)</legend>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <label for="ibDescargaFechaInput" class="font-bold text-gray-700">📅 Fecha:</label>
+              <input type="date" id="ibDescargaFechaInput" class="font-mono text-xs font-bold border border-gray-400 px-2 py-1 rounded bg-white" />
+              <span class="text-[11px] text-gray-500">Busca sin filtrar por lote, descarga el ZIP del día y lo extrae en <code class="font-mono bg-gray-100 px-1 rounded">comprobantes</code>.</span>
+            </div>
+            <button type="button" id="btnDescargarFechaInterbanking" onclick="descargarComprobantesPorFechaInterbanking()" class="ios-btn-blue font-bold text-xs px-3.5 py-1.5 rounded flex items-center gap-1.5">
+              <span>📑</span>
+              <span>Descargar y Extraer Fecha</span>
+            </button>
+          </div>
+        </fieldset>
+
         <div id="resultsContainer" class="hidden space-y-2 border border-amber-300 p-3 bg-amber-50/60 rounded-xl shadow-sm">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-2 bg-white p-2 rounded-lg border">
             <div class="flex items-center gap-2">
@@ -3897,6 +3912,80 @@
     }
 
     window.addEventListener('load', () => { setTimeout(() => { if (typeof refrescarEstadoOdoo === 'function') refrescarEstadoOdoo(); }, 1500); });
+
+    function inicializarFechaDescargaInterbanking() {
+      const inp = document.getElementById('ibDescargaFechaInput');
+      if (!inp || inp.value) return;
+      const dp = document.getElementById('datePicker');
+      if (dp && dp.value) {
+        inp.value = dp.value;
+      } else {
+        const hoy = new Date();
+        const yyyy = hoy.getFullYear();
+        const mm = String(hoy.getMonth() + 1).padStart(2, '0');
+        const dd = String(hoy.getDate()).padStart(2, '0');
+        inp.value = `${yyyy}-${mm}-${dd}`;
+      }
+    }
+
+    async function descargarComprobantesPorFechaInterbanking() {
+      const inp = document.getElementById('ibDescargaFechaInput');
+      const fechaIso = (inp && inp.value ? inp.value : '').trim();
+      if (!fechaIso) {
+        alert('Seleccioná la fecha de la cual querés descargar todos los comprobantes.');
+        if (inp) inp.focus();
+        return;
+      }
+
+      const partes = fechaIso.split('-');
+      const fechaMostrar = partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : fechaIso;
+      const btn = document.getElementById('btnDescargarFechaInterbanking');
+      const htmlOrig = btn ? btn.innerHTML : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '⏳ Descargando...';
+      }
+
+      iniciarModalProgreso(`Interbanking — Todos los comprobantes del ${fechaMostrar}`);
+      try {
+        const resp = await fetchBotConDesbloqueo409('http://127.0.0.1:5000/descargar-comprobantes-fecha', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fecha: fechaIso })
+        });
+        const raw = await resp.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch (_) { data = { detail: raw }; }
+
+        if (resp.status === 404) {
+          throw new Error('Tu bot local todavía no tiene la descarga por fecha. Andá a ⚙️ Ajustes → ⬆️ Actualizar Bot y probá de nuevo.');
+        }
+        if (!resp.ok) {
+          throw new Error(data.detail || `Error HTTP ${resp.status}`);
+        }
+
+        finalizarModalProgreso(`¡${data.cantidad || 1} comprobante(s) extraídos!`);
+        mostrarToastDescarga(
+          data.nombre_archivo || `${data.cantidad || 1} comprobantes del ${fechaMostrar}`,
+          data.ruta_completa || data.carpeta || ''
+        );
+      } catch (err) {
+        detenerTodoElFlujo();
+        const msg = (err && err.message) ? err.message : String(err);
+        if (/failed to fetch|networkerror/i.test(msg)) {
+          alert('❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\nAsegurate de tener ejecutando iniciar_en_segundo_plano.bat.');
+        } else if (!/cancelad/i.test(msg)) {
+          alert(`❌ Error al descargar comprobantes del ${fechaMostrar}:\n${msg}`);
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = htmlOrig;
+        }
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', inicializarFechaDescargaInterbanking);
 
     function limpiarFiltrosHistorial() {
       document.getElementById('filtroHistorialFechaDesde').value = "";
