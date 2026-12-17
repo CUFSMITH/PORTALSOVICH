@@ -4285,8 +4285,7 @@
             alert(`⚠️ ${res0.beneficiario || benef}: ${res0.mensaje || 'No se pudo subir a Odoo.'}`);
           }
         } catch (e) {
-          alert('❌ Error al subir a Odoo:
-' + (e.message || e));
+          alert('❌ Error al subir a Odoo:\n' + (e.message || e));
         }
       }
     }
