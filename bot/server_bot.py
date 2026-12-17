@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.17-3"
+BOT_VERSION = "2026.12.17-4"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3871,7 +3871,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     except Exception:
                         pass
                     try:
-                        await link_aut.scroll_into_view_if_needed()
+                        await link_aut.scroll_into_view_if_needed(timeout=5000)
                         async with context.expect_page(timeout=10000) as popup_info:
                             await link_aut.click(force=True)
                         sib_page = await popup_info.value
@@ -3887,7 +3887,10 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                         logger.warning("No se abrió la ventana popup de Autorizaciones en intento %d", intento)
                         continue
 
-                    await sib_page.wait_for_load_state("domcontentloaded")
+                    try:
+                        await sib_page.wait_for_load_state("domcontentloaded", timeout=10000)
+                    except Exception:
+                        pass
                     await asyncio.sleep(2.0)
 
                     # Esperar hasta ~11s a que carguen los frames internos de SIB1
