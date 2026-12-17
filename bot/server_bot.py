@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.17-4"
+BOT_VERSION = "2026.12.17-5"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3956,7 +3956,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
 
                 # Caso: hay proveedores pendientes para autorizar
                 await verificar_cancelado()
-                frame_tabla = inspeccion_final["frame_tabla"]
+                frame_tabla = inspeccion_final.get("frame_tabla")
                 boton_aut = inspeccion_final["boton"]
 
                 actualizar_estado("Seleccionando todos los proveedores pendientes...", 82)
