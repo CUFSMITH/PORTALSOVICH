@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.17-1"
+BOT_VERSION = "2026.12.17-2"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3861,13 +3861,22 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
 
                     actualizar_estado("Abriendo ventana de Autorizaciones...", 70)
                     sib_page = None
+                    href_aut = ""
                     try:
-                        async with context.expect_page(timeout=15000) as popup_info:
-                            await link_aut.click()
+                        href_aut = (await link_aut.get_attribute("href")) or ""
+                    except Exception:
+                        pass
+                    try:
+                        await link_aut.scroll_into_view_if_needed()
+                        async with context.expect_page(timeout=10000) as popup_info:
+                            await link_aut.click(force=True)
                         sib_page = await popup_info.value
                         sib_page.on("dialog", handle_dialog)
                     except Exception:
                         if "sib1.interbanking.com.ar" in (page.url or "").lower():
+                            sib_page = page
+                        elif href_aut and "http" in href_aut.lower():
+                            await navegar_rapido(page, href_aut, timeout_ms=25000)
                             sib_page = page
 
                     if sib_page is None:
