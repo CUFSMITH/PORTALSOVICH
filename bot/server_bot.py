@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.17-2"
+BOT_VERSION = "2026.12.17-3"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3839,7 +3839,11 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     actualizar_estado("Entrando a Sección Administrativa -> ABM...", 62)
                     btn_abm = page.get_by_test_id("abm").first
                     if not await esperar_visible(btn_abm, 500):
-                        await btn_admin.click()
+                        try:
+                            await page.keyboard.press("Escape")
+                        except Exception:
+                            pass
+                        await btn_admin.click(force=True)
                         await asyncio.sleep(0.4)
 
                     if not await esperar_visible(btn_abm, 8000):
@@ -3848,7 +3852,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
 
                     link_aut = page.get_by_role("link", name=re.compile(r"^\s*Autorizaciones\s*$", re.I)).first
                     if not await esperar_visible(link_aut, 500):
-                        await btn_abm.click()
+                        await btn_abm.click(force=True)
                         await asyncio.sleep(0.4)
 
                     if not await esperar_visible(link_aut, 6000):
