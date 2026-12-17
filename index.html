@@ -1099,6 +1099,9 @@
               <button type="button" id="btnBuscarSinComprobanteOdoo" onclick="abrirModalSinComprobanteOdoo()" class="ios-btn text-[10px] font-bold px-2.5 py-1 rounded" style="background:#f3e8ff;color:#6b21a8;border-color:#c084fc;" title="Detectar qué pagos de una fecha en Odoo no tienen comprobante adjunto y mostrarlos acá">
                 🔍 Sin comprobante en Odoo
               </button>
+              <button type="button" id="btnBuscarComprobanteSuelto" onclick="abrirModalComprobanteSuelto()" class="ios-btn text-[10px] font-bold px-2.5 py-1 rounded" title="Descargar un comprobante manualmente poniendo CUIT, fecha y monto (aunque no esté en el historial)">
+                🔎 Comprobante suelto
+              </button>
               <button type="button" id="btnDescargarSeleccionadosHistorial" onclick="descargarComprobantesSeleccionadosHistorial()" disabled class="ios-btn-blue text-[10px] font-bold px-2.5 py-1 rounded">
                 📑 Descargar Comprobantes
               </button>
@@ -4132,6 +4135,78 @@
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '🔍 Buscar en Odoo'; }
       }
+    }
+
+    function abrirModalComprobanteSuelto() {
+      let ov = document.getElementById('modalComprobanteSuelto');
+      if (ov) ov.remove();
+      const dp = document.getElementById('datePicker');
+      let fechaDef = dp && dp.value ? dp.value : '';
+      if (!fechaDef) {
+        const hoy = new Date();
+        fechaDef = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+      }
+      ov = document.createElement('div');
+      ov.id = 'modalComprobanteSuelto';
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;';
+      ov.onclick = e => { if (e.target === ov) ov.remove(); };
+      ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:16px 18px;width:380px;max-width:92vw;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)">
+        <div style="font-weight:800;font-size:14px;color:#1e3a8a;margin-bottom:6px">🔎 Buscar y descargar comprobante suelto</div>
+        <div style="color:#4b5563;font-size:11px;margin-bottom:10px">Para pagos que no cargaste vos o que no están en el historial.</div>
+        <div style="display:grid;gap:8px;margin-bottom:12px">
+          <label style="font-weight:700;color:#374151">Banco:
+            <select id="sueltoBanco" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-weight:600">
+              <option value="interbanking">Interbanking</option>
+              <option value="galicia">Banco Galicia (288)</option>
+            </select>
+          </label>
+          <label style="font-weight:700;color:#374151">CUIT del proveedor:
+            <input type="text" id="sueltoCuit" placeholder="Ej: 30709138398" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-family:monospace" />
+          </label>
+          <label style="font-weight:700;color:#374151">Fecha del pago:
+            <input type="date" id="sueltoFecha" value="${fechaDef}" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-family:monospace;font-weight:700" />
+          </label>
+          <label style="font-weight:700;color:#374151">Monto / Importe:
+            <input type="text" id="sueltoImporte" placeholder="Ej: 150000,00" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-family:monospace" />
+          </label>
+          <label style="font-weight:700;color:#374151">Nombre / Referencia (opcional, para el archivo):
+            <input type="text" id="sueltoNombre" placeholder="Ej: Proveedor SA" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px" />
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" onclick="document.getElementById('modalComprobanteSuelto').remove()" style="padding:6px 12px;border-radius:6px;background:#e5e7eb;color:#1f2937;font-weight:700">Cancelar</button>
+          <button type="button" id="btnEjecutarSuelto" onclick="ejecutarDescargaComprobanteSuelto()" style="padding:6px 14px;border-radius:6px;background:#1d4ed8;color:#fff;font-weight:700">📑 Buscar y Descargar</button>
+        </div>
+      </div>`;
+      document.body.appendChild(ov);
+    }
+
+    async function ejecutarDescargaComprobanteSuelto() {
+      const banco = document.getElementById('sueltoBanco').value || 'interbanking';
+      const cuit = (document.getElementById('sueltoCuit').value || '').replace(/\D/g, '');
+      const fechaIso = (document.getElementById('sueltoFecha').value || '').trim();
+      const importe = (document.getElementById('sueltoImporte').value || '').trim();
+      const nombre = (document.getElementById('sueltoNombre').value || '').trim();
+
+      if (!cuit || cuit.length < 7) return alert('Ingresá un CUIT válido.');
+      if (!fechaIso) return alert('Elegí la fecha del pago.');
+
+      const partes = fechaIso.split('-');
+      const fechaStr = partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : fechaIso;
+      const btn = document.getElementById('btnEjecutarSuelto');
+      const ov = document.getElementById('modalComprobanteSuelto');
+      if (ov) ov.remove();
+
+      await dispararDescargaComprobante(
+        btn || document.getElementById('btnBuscarComprobanteSuelto'),
+        '',
+        fechaStr,
+        cuit,
+        nombre || `CUIT_${cuit}`,
+        banco === 'galicia' ? '288' : '',
+        importe,
+        banco
+      );
     }
 
     function limpiarFiltrosHistorial() {
