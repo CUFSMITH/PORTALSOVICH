@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.16-12"
+BOT_VERSION = "2026.12.17-1"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -1498,6 +1498,89 @@ def _odoo_pagos_sin_comprobante_sync(fecha_raw: str) -> dict:
         "total_odoo": len(pagos),
         "sin_comprobante": resultado,
     }
+
+
+
+
+class OdooBuscarOpRequest(BaseModel):
+    numero: str
+
+
+def _odoo_buscar_op_sync(numero_raw: str) -> dict:
+    num = (numero_raw or "").strip()
+    if not num:
+        return {"ok": False, "error": "Ingresá el código de OP."}
+    cfg = _odoo_leer_config()
+    if not cfg.get("api_key"):
+        return {"ok": False, "error": "Odoo no está configurado. Cargá tu API en ⚙️ Ajustes."}
+    prueba = _odoo_probar_conexion(cfg)
+    if not prueba.get("ok"):
+        return {"ok": False, "error": prueba.get("error", "Sin conexión con Odoo")}
+
+    cfg["url"], cfg["db"] = prueba["url"], prueba["db"]
+    uid = prueba["uid"]
+    obj = xmlrpc.client.ServerProxy(f"{cfg['url']}/xmlrpc/2/object", allow_none=True)
+
+    def call(model, method, *args, **kw):
+        return obj.execute_kw(cfg["db"], uid, cfg["api_key"], model, method, list(args), kw)
+
+    pagos = call(
+        "account.payment",
+        "search_read",
+        [("name", "ilike", num)],
+        fields=["id", "name", "date", "amount", "partner_id", "journal_id"],
+        limit=5,
+        order="id desc",
+    )
+    if not pagos:
+        return {"ok": False, "error": f"No encontré ninguna OP en Odoo que coincida con '{num}'."}
+
+    # Priorizar coincidencia exacta si existe
+    exact = [p for p in pagos if (p.get("name") or "").strip().lower() == num.lower()]
+    pago = exact[0] if exact else pagos[0]
+
+    pid = pago["partner_id"][0] if isinstance(pago.get("partner_id"), (list, tuple)) and pago["partner_id"] else None
+    pnom = pago["partner_id"][1] if isinstance(pago.get("partner_id"), (list, tuple)) and len(pago["partner_id"]) > 1 else ""
+    cuit = ""
+    if pid:
+        prs = call("res.partner", "read", [pid], fields=["vat"])
+        if prs:
+            cuit = re.sub(r"\D", "", prs[0].get("vat") or "")
+
+    journal_nom = ""
+    if isinstance(pago.get("journal_id"), (list, tuple)) and len(pago["journal_id"]) > 1:
+        journal_nom = str(pago["journal_id"][1] or "").upper()
+    banco = "galicia" if ("GALICIA" in journal_nom or "288" in journal_nom) else "interbanking"
+
+    fecha_iso = pago.get("date") or ""
+    fecha_str = fecha_iso
+    try:
+        fecha_str = datetime.strptime(fecha_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        pass
+
+    monto = abs(float(pago.get("amount") or 0.0))
+    monto_str = f"{monto:.2f}".replace(".", ",")
+
+    return {
+        "ok": True,
+        "pago_id": pago["id"],
+        "numero": pago.get("name") or num,
+        "fecha_iso": fecha_iso,
+        "fecha_str": fecha_str,
+        "cuit": cuit,
+        "importe": monto_str,
+        "beneficiario": pnom,
+        "banco": banco,
+    }
+
+
+@app.post("/odoo/buscar-op")
+async def odoo_buscar_op(body: OdooBuscarOpRequest):
+    try:
+        return await asyncio.to_thread(_odoo_buscar_op_sync, body.numero)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 @app.post("/odoo/pagos-sin-comprobante")

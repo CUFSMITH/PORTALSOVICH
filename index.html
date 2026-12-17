@@ -4137,7 +4137,10 @@
       }
     }
 
+    let sueltoOdooPagoId = null;
+
     function abrirModalComprobanteSuelto() {
+      sueltoOdooPagoId = null;
       let ov = document.getElementById('modalComprobanteSuelto');
       if (ov) ov.remove();
       const dp = document.getElementById('datePicker');
@@ -4150,27 +4153,34 @@
       ov.id = 'modalComprobanteSuelto';
       ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;';
       ov.onclick = e => { if (e.target === ov) ov.remove(); };
-      ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:16px 18px;width:380px;max-width:92vw;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)">
-        <div style="font-weight:800;font-size:14px;color:#1e3a8a;margin-bottom:6px">🔎 Buscar y descargar comprobante suelto</div>
-        <div style="color:#4b5563;font-size:11px;margin-bottom:10px">Para pagos que no cargaste vos o que no están en el historial.</div>
-        <div style="display:grid;gap:8px;margin-bottom:12px">
+      ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:16px 18px;width:410px;max-width:94vw;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)">
+        <div style="font-weight:800;font-size:14px;color:#1e3a8a;margin-bottom:6px">🔎 Buscar comprobante suelto / por OP</div>
+        <div style="background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px;padding:8px 10px;margin-bottom:10px">
+          <label style="display:block;font-weight:700;color:#5b21b6;margin-bottom:4px">🟣 Código de OP en Odoo (opcional):</label>
+          <div style="display:flex;gap:6px">
+            <input type="text" id="sueltoOpCodigo" onkeydown="if(event.key==='Enter'){ event.preventDefault(); extraerDatosOpOdoo(); }" placeholder="Ej: OP-X FUN/2026/00123" style="flex:1;border:1px solid #c4b5fd;border-radius:6px;padding:5px 8px;font-family:monospace" />
+            <button type="button" id="btnExtraerOpOdoo" onclick="extraerDatosOpOdoo()" style="padding:5px 10px;border-radius:6px;background:#7c3aed;color:#fff;font-weight:700;white-space:nowrap">Extraer datos</button>
+          </div>
+          <div id="sueltoOpEstado" style="font-size:11px;color:#6b7280;margin-top:4px">Pegá la OP para traer CUIT, fecha y monto automático, y al confirmar lo sube a esa OP.</div>
+        </div>
+        <div style="display:grid;gap:7px;margin-bottom:12px">
           <label style="font-weight:700;color:#374151">Banco:
-            <select id="sueltoBanco" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-weight:600">
+            <select id="sueltoBanco" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:5px 8px;margin-top:2px;font-weight:600">
               <option value="interbanking">Interbanking</option>
               <option value="galicia">Banco Galicia (288)</option>
             </select>
           </label>
           <label style="font-weight:700;color:#374151">CUIT del proveedor:
-            <input type="text" id="sueltoCuit" placeholder="Ej: 30709138398" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-family:monospace" />
+            <input type="text" id="sueltoCuit" placeholder="Ej: 30709138398" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:5px 8px;margin-top:2px;font-family:monospace" />
           </label>
           <label style="font-weight:700;color:#374151">Fecha del pago:
-            <input type="date" id="sueltoFecha" value="${fechaDef}" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-family:monospace;font-weight:700" />
+            <input type="date" id="sueltoFecha" value="${fechaDef}" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:5px 8px;margin-top:2px;font-family:monospace;font-weight:700" />
           </label>
           <label style="font-weight:700;color:#374151">Monto / Importe:
-            <input type="text" id="sueltoImporte" placeholder="Ej: 150000,00" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px;font-family:monospace" />
+            <input type="text" id="sueltoImporte" placeholder="Ej: 150000,00" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:5px 8px;margin-top:2px;font-family:monospace" />
           </label>
-          <label style="font-weight:700;color:#374151">Nombre / Referencia (opcional, para el archivo):
-            <input type="text" id="sueltoNombre" placeholder="Ej: Proveedor SA" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:6px 8px;margin-top:2px" />
+          <label style="font-weight:700;color:#374151">Nombre / Referencia (opcional):
+            <input type="text" id="sueltoNombre" placeholder="Ej: Proveedor SA" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:5px 8px;margin-top:2px" />
           </label>
         </div>
         <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -4181,12 +4191,49 @@
       document.body.appendChild(ov);
     }
 
+    async function extraerDatosOpOdoo() {
+      const inp = document.getElementById('sueltoOpCodigo');
+      const est = document.getElementById('sueltoOpEstado');
+      const btn = document.getElementById('btnExtraerOpOdoo');
+      const numero = (inp && inp.value ? inp.value : '').trim();
+      if (!numero) return alert('Ingresá el código de OP.');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
+      if (est) { est.textContent = 'Buscando OP en Odoo...'; est.style.color = '#5b21b6'; }
+      try {
+        const r = await fetch('http://127.0.0.1:5000/odoo/buscar-op', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ numero })
+        });
+        if (r.status === 404) throw new Error('Actualizá el bot en ⚙️ Ajustes → ⬆️ Actualizar Bot.');
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || d.detail || `Error HTTP ${r.status}`);
+
+        sueltoOdooPagoId = d.pago_id;
+        document.getElementById('sueltoBanco').value = d.banco || 'interbanking';
+        document.getElementById('sueltoCuit').value = d.cuit || '';
+        if (d.fecha_iso) document.getElementById('sueltoFecha').value = d.fecha_iso;
+        document.getElementById('sueltoImporte').value = d.importe || '';
+        document.getElementById('sueltoNombre').value = d.beneficiario || '';
+        if (est) {
+          est.textContent = `🟢 ${d.numero} (${d.beneficiario}) — al confirmar, se descarga y se sube a esta OP.`;
+          est.style.color = '#15803d';
+        }
+        const btnOk = document.getElementById('btnEjecutarSuelto');
+        if (btnOk) btnOk.textContent = '🟣 Descargar y Subir a OP';
+      } catch (e) {
+        sueltoOdooPagoId = null;
+        if (est) { est.textContent = '🔴 ' + (e.message || e); est.style.color = '#b91c1c'; }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Extraer datos'; }
+      }
+    }
+
     async function ejecutarDescargaComprobanteSuelto() {
       const banco = document.getElementById('sueltoBanco').value || 'interbanking';
       const cuit = (document.getElementById('sueltoCuit').value || '').replace(/\D/g, '');
       const fechaIso = (document.getElementById('sueltoFecha').value || '').trim();
       const importe = (document.getElementById('sueltoImporte').value || '').trim();
       const nombre = (document.getElementById('sueltoNombre').value || '').trim();
+      const pagoIdOdoo = sueltoOdooPagoId;
 
       if (!cuit || cuit.length < 7) return alert('Ingresá un CUIT válido.');
       if (!fechaIso) return alert('Elegí la fecha del pago.');
@@ -4197,16 +4244,51 @@
       const ov = document.getElementById('modalComprobanteSuelto');
       if (ov) ov.remove();
 
+      const benef = nombre || `CUIT_${cuit}`;
+      const cta = banco === 'galicia' ? '288' : '';
+
       await dispararDescargaComprobante(
         btn || document.getElementById('btnBuscarComprobanteSuelto'),
         '',
         fechaStr,
         cuit,
-        nombre || `CUIT_${cuit}`,
-        banco === 'galicia' ? '288' : '',
+        benef,
+        cta,
         importe,
         banco
       );
+
+      if (pagoIdOdoo) {
+        try {
+          const r = await fetch('http://127.0.0.1:5000/odoo/subir-comprobantes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              pagos: [{
+                lote: '',
+                fecha: fechaStr,
+                cuit,
+                beneficiario: benef,
+                cuenta: cta,
+                importe,
+                banco,
+                odoo_pago_id: pagoIdOdoo
+              }]
+            })
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.ok) throw new Error(d.error || d.detail || `Error HTTP ${r.status}`);
+          const res0 = (d.resultados && d.resultados[0]) || {};
+          if (res0.ok) {
+            alert(`✅ ${res0.beneficiario}: ${res0.mensaje}`);
+          } else {
+            alert(`⚠️ ${res0.beneficiario || benef}: ${res0.mensaje || 'No se pudo subir a Odoo.'}`);
+          }
+        } catch (e) {
+          alert('❌ Error al subir a Odoo:
+' + (e.message || e));
+        }
+      }
     }
 
     function limpiarFiltrosHistorial() {
