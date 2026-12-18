@@ -4425,38 +4425,41 @@
       const inputLoteNombre = document.getElementById('galiciaManualLoteNameInput').value.trim();
       const nombreLoteManual = inputLoteNombre !== "" ? inputLoteNombre : `GALICIA MANUAL ${contadorGaliciaManual++}`;
 
-      const bloquesTexto = rawText.split(/(?=US\$\s*[\d\.,]+|\$\s*[\d\.,]+)/i);
       let nuevosRegistros = [];
       const regexCuit = /\b(\d{2}-?\d{8}-?\d{1})\b/;
       const regexCbu = /\b(\d{22})\b/;
       const regexMonto = /(?:US\$|\$)\s*([\d\.,]+)/i;
 
-      (bloquesTexto.length > 1 ? bloquesTexto : [rawText]).forEach(bloque => {
-        if (!bloque.trim()) return;
-        let matchMonto = bloque.match(regexMonto);
-        let matchCuit = bloque.match(regexCuit);
-        let matchCbu = bloque.match(regexCbu);
-
-        let montoStr = matchMonto ? formatearMontoArgentina(matchMonto[1]) : "";
-        let cuitLimpio = matchCuit ? matchCuit[1].replace(/[^0-9]/g, '') : "";
-        let cbu = matchCbu ? matchCbu[1] : "";
-
-        let lineas = bloque.split('\n').map(l => l.trim()).filter(Boolean);
-        let nombre = "";
-        for (let l of lineas) {
-          if (l.match(regexCuit) || l.match(regexCbu) || l.match(regexMonto) || l.toLowerCase().includes("banco galicia")) continue;
-          if (l.length > 2) { nombre = l; break; }
-        }
-        if (!nombre) nombre = "CRISTIAN VISSANI";
-
-        if (cuitLimpio && montoStr) {
+      const lineasRaw = rawText.split('\n').map(l => l.trim()).filter(Boolean);
+      let actual = { cuit: "", cbu: "", monto: "", nombre: "" };
+      const flushActual = () => {
+        if (actual.cuit && actual.monto) {
+          const nom = actual.nombre || "CRISTIAN VISSANI";
           nuevosRegistros.push({
-            cuit: cuitLimpio, n1: nombre, n2: nombre, importe: montoStr, cbu,
+            cuit: actual.cuit, n1: nom, n2: nom, importe: actual.monto, cbu: actual.cbu,
             cuenta: cuentaSeleccionada, estado: 'VERDE', enviadoAHistorial: false,
             esGaliciaManualUSD: esCuentaUSD, esGaliciaManual: true, loteManualAsignado: nombreLoteManual
           });
         }
-      });
+        actual = { cuit: "", cbu: "", monto: "", nombre: "" };
+      };
+
+      for (const l of lineasRaw) {
+        const mCuit = l.match(regexCuit);
+        const mCbu = l.match(regexCbu);
+        const mMonto = l.match(regexMonto);
+
+        if (actual.cuit && actual.monto && (mCuit || mMonto || (!mCbu && !/^banco\b/i.test(l) && l.length > 2))) {
+          flushActual();
+        }
+        if (mCuit && !actual.cuit) actual.cuit = mCuit[1].replace(/[^0-9]/g, '');
+        if (mCbu && !actual.cbu) actual.cbu = mCbu[1];
+        if (mMonto && !actual.monto) actual.monto = formatearMontoArgentina(mMonto[1]);
+        if (!mCuit && !mCbu && !mMonto && !l.toLowerCase().includes("banco galicia") && !/^banco\s+/i.test(l) && l.length > 2 && !actual.nombre) {
+          actual.nombre = l;
+        }
+      }
+      flushActual();
 
       if (nuevosRegistros.length === 0) return alert("No se detectaron datos válidos.");
 
