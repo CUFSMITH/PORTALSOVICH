@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-6"
+BOT_VERSION = "2026.12.18-7"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3716,6 +3716,19 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
             cuerpo = (await ctx.locator("body").inner_text()).strip()
             if not cuerpo:
                 continue
+            if re.search(r"listado\s+de\s+autorizaciones", cuerpo, re.I):
+                for sel_lupa in (
+                    'img#detail', '[id="detail"]', 'img[id*="detail" i]',
+                    'tbody tr td:last-child img', 'tbody tr td:last-child svg',
+                    'tbody tr td:last-child a', 'tbody tr td:last-child button',
+                    'table tr:nth-child(2) td:last-child img',
+                ):
+                    try:
+                        loc_lupa = ctx.locator(sel_lupa).first
+                        if await loc_lupa.count() > 0:
+                            return {"estado": "ver_pendiente", "link_ver": loc_lupa, "sel_ver": f"Listado->{sel_lupa}", "ctx_ver": ctx}
+                    except Exception:
+                        pass
             if re.search(r"ingresar\s+nuevamente|por\s+razones\s+de\s+seguridad", cuerpo, re.I):
                 return {"estado": "sesion_expirada"}
             if re.search(
@@ -3955,14 +3968,21 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                                     logger.info("Autorizaciones: mouse.click en (%.1f, %.1f)", cx, cy)
                             except Exception as e_box:
                                 logger.warning("mouse.click falló: %s", e_box)
+                            try:
+                                await el_v.evaluate("""el => {
+                                    const target = el.closest('a,button') || el;
+                                    target.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, cancelable:true}));
+                                    target.dispatchEvent(new MouseEvent('mouseup', {bubbles:true, cancelable:true}));
+                                    target.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
+                                    if (typeof target.click === 'function') target.click();
+                                }""")
+                            except Exception:
+                                pass
                             if not clicked_ok:
                                 try:
                                     await el_v.click(force=True, timeout=4000)
                                 except Exception:
-                                    try:
-                                        await el_v.evaluate("el => { const t = el.closest('a,button,td,tr') || el; t.click(); }")
-                                    except Exception:
-                                        pass
+                                    pass
                             await asyncio.sleep(2.0)
                             continue
                         if estado_sib["estado"] != "cargando":
