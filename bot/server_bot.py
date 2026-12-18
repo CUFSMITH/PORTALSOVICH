@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-3"
+BOT_VERSION = "2026.12.18-4"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3752,11 +3752,11 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
         }
 
     for ctx in contextos:
-        for sel_ver in ('img#detail', 'a:has(img#detail)'):
+        for sel_ver in ('a:has(img#detail)', 'button:has(img#detail)', 'img#detail', '[id="detail"]'):
             try:
                 el_ver = ctx.locator(sel_ver).first
                 if await el_ver.is_visible():
-                    return {"estado": "ver_pendiente", "link_ver": el_ver}
+                    return {"estado": "ver_pendiente", "link_ver": el_ver, "sel_ver": sel_ver}
             except Exception:
                 pass
         try:
@@ -3903,18 +3903,30 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                         pass
                     await asyncio.sleep(2.0)
 
-                    # Esperar hasta ~11s a que carguen los frames internos de SIB1
+                    # Esperar hasta ~25s a que carguen los frames internos y se abra la lupa/Ver
                     estado_sib = {"estado": "cargando"}
                     inicio_sib = time.time()
-                    while time.time() - inicio_sib < 11.0:
+                    ver_clicks = 0
+                    while time.time() - inicio_sib < 25.0:
                         await verificar_cancelado()
                         estado_sib = await _inspeccionar_sib1_autorizaciones(sib_page)
                         if estado_sib["estado"] == "ver_pendiente":
+                            ver_clicks += 1
+                            logger.info("Autorizaciones: detectado '%s' (clic #%d)", estado_sib.get("sel_ver", "Ver"), ver_clicks)
+                            el_v = estado_sib["link_ver"]
                             try:
-                                await estado_sib["link_ver"].click()
-                                await asyncio.sleep(1.0)
+                                await el_v.scroll_into_view_if_needed(timeout=3000)
                             except Exception:
                                 pass
+                            try:
+                                await el_v.click(timeout=4000)
+                            except Exception as e_clk:
+                                logger.warning("Click normal en '%s' falló (%s), reintentando con force/JS...", estado_sib.get("sel_ver"), e_clk)
+                                try:
+                                    await el_v.click(force=True, timeout=4000)
+                                except Exception:
+                                    await el_v.evaluate("el => el.click()")
+                            await asyncio.sleep(2.0)
                             continue
                         if estado_sib["estado"] != "cargando":
                             break
