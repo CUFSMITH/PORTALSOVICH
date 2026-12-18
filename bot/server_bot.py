@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-1"
+BOT_VERSION = "2026.12.18-2"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3752,6 +3752,13 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
         }
 
     for ctx in contextos:
+        for sel_ver in ('img#detail', 'a:has(img#detail)'):
+            try:
+                el_ver = ctx.locator(sel_ver).first
+                if await el_ver.is_visible():
+                    return {"estado": "ver_pendiente", "link_ver": el_ver}
+            except Exception:
+                pass
         try:
             link_ver = ctx.get_by_role("link", name=re.compile(r"^Ver$", re.I)).first
             if await link_ver.is_visible():
@@ -3768,13 +3775,10 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
     sib_page = None
     try:
         actualizar_estado("Conectando con sesión de Interbanking...", 12)
-        pw_vis = None
-        browser_vis = None
         if True:
-            pw_vis = await async_playwright().start()
-            browser_vis = await pw_vis.chromium.launch(channel="msedge", headless=False)
-            context = await browser_vis.new_context(viewport={"width": 1366, "height": 820})
-            page = await context.new_page()
+            context, page, _ = await gestor_sesiones.abrir_pestana_trabajo(
+                "interbanking", {"width": 1366, "height": 820}
+            )
 
             try:
                 async def handle_dialog(dialog):
@@ -4099,17 +4103,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                         await sib_page.close()
                     except Exception:
                         pass
-                for obj_c in (context, browser_vis):
-                    if obj_c is not None:
-                        try:
-                            await asyncio.wait_for(obj_c.close(), timeout=4)
-                        except Exception:
-                            pass
-                if pw_vis is not None:
-                    try:
-                        await pw_vis.stop()
-                    except Exception:
-                        pass
+                await gestor_sesiones.cerrar_pestana_trabajo(page)
     except asyncio.CancelledError:
         logger.info("Autorización de proveedores cancelada por el usuario.")
         raise HTTPException(status_code=499, detail="Autorización cancelada por el usuario.")
