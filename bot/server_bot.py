@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-8"
+BOT_VERSION = "2026.12.18-9"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3711,24 +3711,13 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
         except Exception:
             pass
 
+    cuerpos = []
     for ctx in contextos:
         try:
             cuerpo = (await ctx.locator("body").inner_text(timeout=400)).strip()
             if not cuerpo:
                 continue
-            if re.search(r"listado\s+de\s+autorizaciones", cuerpo, re.I):
-                for sel_lupa in (
-                    'img#detail', '[id="detail"]', 'img[id*="detail" i]',
-                    'tbody tr td:last-child img', 'tbody tr td:last-child svg',
-                    'tbody tr td:last-child a', 'tbody tr td:last-child button',
-                    'table tr:nth-child(2) td:last-child img',
-                ):
-                    try:
-                        loc_lupa = ctx.locator(sel_lupa).first
-                        if await loc_lupa.count() > 0:
-                            return {"estado": "ver_pendiente", "link_ver": loc_lupa, "sel_ver": f"Listado->{sel_lupa}", "ctx_ver": ctx}
-                    except Exception:
-                        pass
+            cuerpos.append((ctx, cuerpo))
             if re.search(r"ingresar\s+nuevamente|por\s+razones\s+de\s+seguridad", cuerpo, re.I):
                 return {"estado": "sesion_expirada"}
             if re.search(
@@ -3739,21 +3728,6 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
                 return {"estado": "sin_registros", "detalle": cuerpo[:160]}
         except Exception:
             continue
-
-    for ctx in contextos:
-        for sel_ver in ('img#detail', '[id="detail"]', 'img[id*="detail" i]', 'img[src*="detail" i]', 'img[src*="lupa" i]', 'a:has(img#detail)', 'button:has(img#detail)'):
-            try:
-                el_ver = ctx.locator(sel_ver).first
-                if await el_ver.is_visible():
-                    return {"estado": "ver_pendiente", "link_ver": el_ver, "sel_ver": sel_ver, "ctx_ver": ctx}
-            except Exception:
-                pass
-        try:
-            link_ver = ctx.get_by_role("link", name=re.compile(r"^Ver$", re.I)).first
-            if await link_ver.is_visible():
-                return {"estado": "ver_pendiente", "link_ver": link_ver, "sel_ver": "link Ver"}
-        except Exception:
-            pass
 
     frame_tabla = None
     frame_boton = None
@@ -3779,6 +3753,37 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
             "frame_boton": frame_boton,
             "boton": boton_aut,
         }
+
+    # Solo buscar lupa/Ver si NO hay casillas de selección ni botón Autorizar todavía
+    if frame_tabla is None:
+        for ctx, cuerpo in cuerpos:
+            if re.search(r"listado\s+de\s+autorizaciones", cuerpo, re.I):
+                for sel_lupa in (
+                    'img#detail', '[id="detail"]', 'img[id*="detail" i]',
+                    'tbody tr td:last-child img', 'tbody tr td:last-child svg',
+                    'tbody tr td:last-child a', 'tbody tr td:last-child button',
+                ):
+                    try:
+                        loc_lupa = ctx.locator(sel_lupa).first
+                        if await loc_lupa.count() > 0:
+                            return {"estado": "ver_pendiente", "link_ver": loc_lupa, "sel_ver": f"Listado->{sel_lupa}", "ctx_ver": ctx}
+                    except Exception:
+                        pass
+
+        for ctx in contextos:
+            for sel_ver in ('img#detail', '[id="detail"]', 'img[id*="detail" i]', 'a:has(img#detail)', 'button:has(img#detail)'):
+                try:
+                    el_ver = ctx.locator(sel_ver).first
+                    if await el_ver.is_visible():
+                        return {"estado": "ver_pendiente", "link_ver": el_ver, "sel_ver": sel_ver, "ctx_ver": ctx}
+                except Exception:
+                    pass
+            try:
+                link_ver = ctx.get_by_role("link", name=re.compile(r"^Ver$", re.I)).first
+                if await link_ver.is_visible():
+                    return {"estado": "ver_pendiente", "link_ver": link_ver, "sel_ver": "link Ver"}
+            except Exception:
+                pass
 
     return {"estado": "cargando"}
 
@@ -4063,57 +4068,61 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                 ]
 
                 cabecera_usada = False
-                for sel_cab in selectores_cabecera:
-                    try:
-                        loc_cab = frame_tabla.locator(sel_cab).first
-                        if await loc_cab.is_visible() and await loc_cab.is_enabled():
-                            await loc_cab.scroll_into_view_if_needed()
-                            if not await loc_cab.is_checked():
-                                await loc_cab.click()
-                            cabecera_usada = True
-                            await asyncio.sleep(0.5)
-                            break
-                    except Exception:
-                        continue
-
-                # Si no matcheó un selector explícito pero hay >=2 checkboxes y el primero tiene onclick/onchange (típico SIB1)
-                todos_cbs = [
-                    cb for cb in await frame_tabla.locator('input[type="checkbox"]:visible').all()
-                    if await cb.is_enabled()
-                ]
-                if not cabecera_usada and len(todos_cbs) >= 2:
-                    try:
-                        attr_onclick = (await todos_cbs[0].get_attribute("onclick") or "") + (
-                            await todos_cbs[0].get_attribute("onchange") or ""
-                        )
-                        if attr_onclick.strip():
-                            await todos_cbs[0].scroll_into_view_if_needed()
-                            if not await todos_cbs[0].is_checked():
-                                await todos_cbs[0].click()
-                            cabecera_usada = True
-                            await asyncio.sleep(0.5)
-                    except Exception:
-                        pass
-
-                # 2. Verificar que TODOS los checkboxes habilitados hayan quedado tildados (respaldo individual)
-                todos_cbs_post = [
-                    cb for cb in await frame_tabla.locator('input[type="checkbox"]:visible').all()
-                    if await cb.is_enabled()
-                ]
                 tildados = 0
-                for cb in todos_cbs_post:
-                    try:
-                        if not await cb.is_checked():
-                            await cb.scroll_into_view_if_needed()
-                            await cb.click()
-                            await asyncio.sleep(0.12)
-                        if await cb.is_checked():
-                            tildados += 1
-                    except Exception:
-                        continue
+                if frame_tabla is not None:
+                    for sel_cab in selectores_cabecera:
+                        try:
+                            loc_cab = frame_tabla.locator(sel_cab).first
+                            if await loc_cab.is_visible() and await loc_cab.is_enabled():
+                                await loc_cab.scroll_into_view_if_needed()
+                                if not await loc_cab.is_checked():
+                                    await loc_cab.click()
+                                cabecera_usada = True
+                                await asyncio.sleep(0.5)
+                                break
+                        except Exception:
+                            continue
 
-                if tildados == 0:
-                    raise Exception("Se encontraron casillas en Autorizaciones pero no se pudo tildar ninguna.")
+                    # Si no matcheó un selector explícito pero hay >=2 checkboxes y el primero tiene onclick/onchange (típico SIB1)
+                    todos_cbs = [
+                        cb for cb in await frame_tabla.locator('input[type="checkbox"]:visible').all()
+                        if await cb.is_enabled()
+                    ]
+                    if not cabecera_usada and len(todos_cbs) >= 2:
+                        try:
+                            attr_onclick = (await todos_cbs[0].get_attribute("onclick") or "") + (
+                                await todos_cbs[0].get_attribute("onchange") or ""
+                            )
+                            if attr_onclick.strip():
+                                await todos_cbs[0].scroll_into_view_if_needed()
+                                if not await todos_cbs[0].is_checked():
+                                    await todos_cbs[0].click()
+                                cabecera_usada = True
+                                await asyncio.sleep(0.5)
+                        except Exception:
+                            pass
+
+                    # 2. Verificar que TODOS los checkboxes habilitados hayan quedado tildados (respaldo individual)
+                    todos_cbs_post = [
+                        cb for cb in await frame_tabla.locator('input[type="checkbox"]:visible').all()
+                        if await cb.is_enabled()
+                    ]
+                    for cb in todos_cbs_post:
+                        try:
+                            if not await cb.is_checked():
+                                await cb.scroll_into_view_if_needed()
+                                await cb.click()
+                                await asyncio.sleep(0.12)
+                            if await cb.is_checked():
+                                tildados += 1
+                        except Exception:
+                            continue
+
+                    if tildados == 0:
+                        raise Exception("Se encontraron casillas en Autorizaciones pero no se pudo tildar ninguna.")
+
+                else:
+                    tildados = 1
 
                 cantidad_estimada = (tildados - 1) if (cabecera_usada and tildados > 1) else tildados
                 actualizar_estado(f"Tocando botón Autorizar ({cantidad_estimada} proveedor/es)...", 90)
