@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-7"
+BOT_VERSION = "2026.12.18-8"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3713,7 +3713,7 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
 
     for ctx in contextos:
         try:
-            cuerpo = (await ctx.locator("body").inner_text()).strip()
+            cuerpo = (await ctx.locator("body").inner_text(timeout=400)).strip()
             if not cuerpo:
                 continue
             if re.search(r"listado\s+de\s+autorizaciones", cuerpo, re.I):
@@ -3795,6 +3795,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
             pw_vis = await async_playwright().start()
             browser_vis = await pw_vis.chromium.launch(channel="msedge", headless=False)
             context = await browser_vis.new_context(viewport={"width": 1366, "height": 820})
+            context.set_default_timeout(8000)
             page = await context.new_page()
 
             try:
@@ -3984,6 +3985,8 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                                 except Exception:
                                     pass
                             await asyncio.sleep(2.0)
+                            if ver_clicks <= 3:
+                                inicio_sib = time.time()
                             continue
                         if estado_sib["estado"] != "cargando":
                             break
@@ -4012,7 +4015,7 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     inspeccion_final = estado_sib
                     break
 
-                if not inspeccion_final or inspeccion_final["estado"] == "cargando":
+                if not inspeccion_final or inspeccion_final["estado"] in ("cargando", "ver_pendiente"):
                     pag_captura = sib_page or page
                     try:
                         await pag_captura.screenshot(path=SCREENSHOT_ERROR, full_page=True)
