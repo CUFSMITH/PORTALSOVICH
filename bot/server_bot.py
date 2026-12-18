@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-4"
+BOT_VERSION = "2026.12.18-5"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3665,13 +3665,14 @@ async def consultar_saldos_api():
 # =====================================================================
 
 async def _buscar_boton_autorizar_en_contexto(ctx):
-    """Busca el botón/enlace 'Autorizar' dentro de una página o frame de SIB1."""
+    """Busca el botón/enlace exacto 'Autorizar' (sin confundirlo con 'Autorizaciones')."""
+    rx_exacto = re.compile(r"^\s*Autorizar(\s+seleccionados)?\s*$", re.I)
     candidatos = [
-        ctx.locator('input[type="button"][value*="Autorizar" i], input[type="submit"][value*="Autorizar" i]').first,
-        ctx.get_by_role("button", name=re.compile(r"^\s*Autorizar\s*$", re.I)).first,
-        ctx.get_by_role("link", name=re.compile(r"^\s*Autorizar\s*$", re.I)).first,
-        ctx.locator('button:has-text("Autorizar"), a:has-text("Autorizar")').first,
-        ctx.locator('input[type="image"][alt*="Autorizar" i], img[alt*="Autorizar" i]').first,
+        ctx.locator('input[type="button"][value="Autorizar" i], input[type="submit"][value="Autorizar" i]').first,
+        ctx.get_by_role("button", name=rx_exacto).first,
+        ctx.get_by_role("link", name=rx_exacto).first,
+        ctx.locator("button, a").filter(has_text=rx_exacto).first,
+        ctx.locator('input[type="image"][alt="Autorizar" i], img[alt="Autorizar" i]').first,
     ]
     for loc in candidatos:
         try:
@@ -3726,6 +3727,21 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
         except Exception:
             continue
 
+    for ctx in contextos:
+        for sel_ver in ('a:has(img#detail)', 'button:has(img#detail)', 'img#detail', '[id="detail"]'):
+            try:
+                el_ver = ctx.locator(sel_ver).first
+                if await el_ver.is_visible():
+                    return {"estado": "ver_pendiente", "link_ver": el_ver, "sel_ver": sel_ver}
+            except Exception:
+                pass
+        try:
+            link_ver = ctx.get_by_role("link", name=re.compile(r"^Ver$", re.I)).first
+            if await link_ver.is_visible():
+                return {"estado": "ver_pendiente", "link_ver": link_ver, "sel_ver": "link Ver"}
+        except Exception:
+            pass
+
     frame_tabla = None
     frame_boton = None
     boton_aut = None
@@ -3750,21 +3766,6 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
             "frame_boton": frame_boton,
             "boton": boton_aut,
         }
-
-    for ctx in contextos:
-        for sel_ver in ('a:has(img#detail)', 'button:has(img#detail)', 'img#detail', '[id="detail"]'):
-            try:
-                el_ver = ctx.locator(sel_ver).first
-                if await el_ver.is_visible():
-                    return {"estado": "ver_pendiente", "link_ver": el_ver, "sel_ver": sel_ver}
-            except Exception:
-                pass
-        try:
-            link_ver = ctx.get_by_role("link", name=re.compile(r"^Ver$", re.I)).first
-            if await link_ver.is_visible():
-                return {"estado": "ver_pendiente", "link_ver": link_ver}
-        except Exception:
-            pass
 
     return {"estado": "cargando"}
 
