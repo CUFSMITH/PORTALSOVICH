@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-5"
+BOT_VERSION = "2026.12.18-6"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -3728,11 +3728,11 @@ async def _inspeccionar_sib1_autorizaciones(sib_page) -> dict:
             continue
 
     for ctx in contextos:
-        for sel_ver in ('a:has(img#detail)', 'button:has(img#detail)', 'img#detail', '[id="detail"]'):
+        for sel_ver in ('img#detail', '[id="detail"]', 'img[id*="detail" i]', 'img[src*="detail" i]', 'img[src*="lupa" i]', 'a:has(img#detail)', 'button:has(img#detail)'):
             try:
                 el_ver = ctx.locator(sel_ver).first
                 if await el_ver.is_visible():
-                    return {"estado": "ver_pendiente", "link_ver": el_ver, "sel_ver": sel_ver}
+                    return {"estado": "ver_pendiente", "link_ver": el_ver, "sel_ver": sel_ver, "ctx_ver": ctx}
             except Exception:
                 pass
         try:
@@ -3876,27 +3876,52 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
 
                     actualizar_estado("Abriendo ventana de Autorizaciones...", 70)
                     sib_page = None
+                    url_antes_aut = page.url or ""
+                    pages_antes_aut = list(context.pages)
                     href_aut = ""
                     try:
                         href_aut = (await link_aut.get_attribute("href")) or ""
                     except Exception:
                         pass
+
                     try:
                         await link_aut.scroll_into_view_if_needed(timeout=5000)
-                        async with context.expect_page(timeout=10000) as popup_info:
-                            await link_aut.click(force=True)
-                        sib_page = await popup_info.value
-                        sib_page.on("dialog", handle_dialog)
                     except Exception:
-                        if "sib1.interbanking.com.ar" in (page.url or "").lower():
+                        pass
+                    await link_aut.click(force=True)
+
+                    t_ini_pop = time.time()
+                    while time.time() - t_ini_pop < 10.0:
+                        nuevas_pags = [pg for pg in context.pages if pg not in pages_antes_aut]
+                        if nuevas_pags:
+                            sib_page = nuevas_pags[-1]
+                            try:
+                                sib_page.on("dialog", handle_dialog)
+                            except Exception:
+                                pass
+                            logger.info("Autorizaciones abrió nueva pestaña: %s", sib_page.url)
+                            break
+                        if (page.url or "") != url_antes_aut:
                             sib_page = page
-                        elif href_aut and "http" in href_aut.lower():
-                            await navegar_rapido(page, href_aut, timeout_ms=25000)
-                            sib_page = page
+                            logger.info("Autorizaciones navegó en la misma pestaña: %s", page.url)
+                            break
+                        try:
+                            if await page.locator('img#detail, [id="detail"]').first.is_visible():
+                                sib_page = page
+                                logger.info("Autorizaciones cargó lupa en la misma pestaña: %s", page.url)
+                                break
+                        except Exception:
+                            pass
+                        await asyncio.sleep(0.35)
+
+                    if sib_page is None and href_aut and "http" in href_aut.lower():
+                        await navegar_rapido(page, href_aut, timeout_ms=25000)
+                        sib_page = page
 
                     if sib_page is None:
-                        logger.warning("No se abrió la ventana popup de Autorizaciones en intento %d", intento)
-                        continue
+                        # Último recurso: inspeccionar igual la pestaña actual
+                        sib_page = page
+                        logger.info("Autorizaciones sin cambio de URL, inspeccionando pestaña actual: %s", page.url)
 
                     try:
                         await sib_page.wait_for_load_state("domcontentloaded", timeout=10000)
@@ -3913,20 +3938,31 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                         estado_sib = await _inspeccionar_sib1_autorizaciones(sib_page)
                         if estado_sib["estado"] == "ver_pendiente":
                             ver_clicks += 1
-                            logger.info("Autorizaciones: detectado '%s' (clic #%d)", estado_sib.get("sel_ver", "Ver"), ver_clicks)
+                            logger.info("Autorizaciones: detectado '%s' (clic #%d) en %s", estado_sib.get("sel_ver", "Ver"), ver_clicks, sib_page.url)
                             el_v = estado_sib["link_ver"]
                             try:
                                 await el_v.scroll_into_view_if_needed(timeout=3000)
                             except Exception:
                                 pass
+                            clicked_ok = False
                             try:
-                                await el_v.click(timeout=4000)
-                            except Exception as e_clk:
-                                logger.warning("Click normal en '%s' falló (%s), reintentando con force/JS...", estado_sib.get("sel_ver"), e_clk)
+                                box = await el_v.bounding_box()
+                                if box and box["width"] > 0 and box["height"] > 0:
+                                    cx = box["x"] + box["width"] / 2.0
+                                    cy = box["y"] + box["height"] / 2.0
+                                    await sib_page.mouse.click(cx, cy)
+                                    clicked_ok = True
+                                    logger.info("Autorizaciones: mouse.click en (%.1f, %.1f)", cx, cy)
+                            except Exception as e_box:
+                                logger.warning("mouse.click falló: %s", e_box)
+                            if not clicked_ok:
                                 try:
                                     await el_v.click(force=True, timeout=4000)
                                 except Exception:
-                                    await el_v.evaluate("el => el.click()")
+                                    try:
+                                        await el_v.evaluate("el => { const t = el.closest('a,button,td,tr') || el; t.click(); }")
+                                    except Exception:
+                                        pass
                             await asyncio.sleep(2.0)
                             continue
                         if estado_sib["estado"] != "cargando":
