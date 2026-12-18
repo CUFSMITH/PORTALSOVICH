@@ -5396,8 +5396,8 @@
             if (pct) pct.textContent = `${d.progreso}%`;
             if (bar) bar.style.width = `${Math.max(5, Math.min(100, d.progreso))}%`;
           }
-          if (d.solicitando_token && !tokenModalAbierto && typeof abrirModalToken === 'function') {
-            abrirModalToken();
+          if (d.solicitando_token && !tokenModalAbierto && typeof mostrarModalToken === 'function') {
+            mostrarModalToken();
           }
         } catch (_) {}
       }, 700);
