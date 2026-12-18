@@ -5325,6 +5325,55 @@
     }
 
     let intervaloProgresoAutorizarProv = null;
+    let timerEstadoBtnAutorizarProv = null;
+
+    function aplicarEstadoVisualBtnAutorizar(tipo, textoCorto, detalleTitulo = '') {
+      const btn = document.getElementById('btnAutorizarProveedoresSidebar');
+      const icono = document.getElementById('iconoBtnAutorizarProv');
+      const texto = document.getElementById('textoBtnAutorizarProv');
+      if (!btn || !icono || !texto) return;
+
+      clearTimeout(timerEstadoBtnAutorizarProv);
+      btn.style.backgroundImage = 'none';
+
+      if (tipo === 'verde') {
+        btn.style.backgroundColor = '#16a34a';
+        btn.style.color = '#ffffff';
+        btn.style.borderColor = '#15803d';
+        icono.textContent = '✅';
+      } else if (tipo === 'verde_claro') {
+        btn.style.backgroundColor = '#bbf7d0';
+        btn.style.color = '#166534';
+        btn.style.borderColor = '#4ade80';
+        icono.textContent = '🟢';
+      } else if (tipo === 'rojo_claro') {
+        btn.style.backgroundColor = '#fecaca';
+        btn.style.color = '#991b1b';
+        btn.style.borderColor = '#f87171';
+        icono.textContent = '⚪';
+      } else if (tipo === 'rojo') {
+        btn.style.backgroundColor = '#dc2626';
+        btn.style.color = '#ffffff';
+        btn.style.borderColor = '#b91c1c';
+        icono.textContent = '❌';
+      } else {
+        btn.style.backgroundColor = '';
+        btn.style.color = '';
+        btn.style.borderColor = '';
+        btn.style.backgroundImage = '';
+        icono.textContent = '✅';
+        texto.textContent = 'Autorizar Proveedores';
+        btn.title = 'Entrar a Interbanking y autorizar todos los proveedores pendientes';
+        return;
+      }
+
+      texto.textContent = textoCorto;
+      if (detalleTitulo) btn.title = detalleTitulo;
+
+      timerEstadoBtnAutorizarProv = setTimeout(() => {
+        if (!autorizandoProveedoresActivo) aplicarEstadoVisualBtnAutorizar('normal');
+      }, 10000);
+    }
 
     function iniciarProgresoInlineAutorizarProv() {
       const box = document.getElementById('progresoAutorizarProvBox');
@@ -5366,16 +5415,19 @@
         await fetch('http://127.0.0.1:5000/cancelar-proceso', { method: 'POST' });
       } catch (_) {}
       detenerProgresoInlineAutorizarProv();
+      aplicarEstadoVisualBtnAutorizar('normal');
     }
 
     async function ejecutarAutorizarProveedoresInterbanking() {
       if (autorizandoProveedoresActivo) return;
       autorizandoProveedoresActivo = true;
+      clearTimeout(timerEstadoBtnAutorizarProv);
 
       const btn = document.getElementById('btnAutorizarProveedoresSidebar');
       const icono = document.getElementById('iconoBtnAutorizarProv');
       const texto = document.getElementById('textoBtnAutorizarProv');
 
+      aplicarEstadoVisualBtnAutorizar('normal');
       if (btn) btn.disabled = true;
       if (icono) icono.textContent = '⏳';
       if (texto) texto.textContent = 'Autorizando...';
@@ -5389,7 +5441,7 @@
         });
 
         if (respuesta.status === 404) {
-          throw new Error('Tu bot local todavía no tiene la función de Autorizar Proveedores.\n\nAndá a ⚙️ Ajustes -> ⬆️ Actualizar Bot y probá de nuevo.');
+          throw new Error('Actualizá el bot en ⚙️ Ajustes -> ⬆️ Actualizar Bot.');
         }
 
         if (!respuesta.ok) {
@@ -5407,35 +5459,35 @@
         const resultado = await respuesta.json();
         detenerProgresoInlineAutorizarProv();
 
-        // Si había un aviso activo en el equipo, apagarlo automáticamente porque ya se atendió
         if (avisoAutorizarProvState.activo) {
           await establecerAvisoAutorizarProv(false);
         }
 
         if (resultado.sin_pendientes) {
-          alert('ℹ️ Interbanking: No hay proveedores pendientes para autorizar (No se encontraron registros).');
+          aplicarEstadoVisualBtnAutorizar('rojo_claro', 'Sin proveedores', resultado.message || 'No hay proveedores pendientes para autorizar.');
+        } else if (resultado.parcial) {
+          const cant = Number(resultado.cantidad || 0);
+          const rest = Number(resultado.restantes || 0);
+          aplicarEstadoVisualBtnAutorizar('verde_claro', `Parcial: ${cant} OK (${rest} tuyo${rest === 1 ? '' : 's'})`, resultado.message || '');
         } else {
-          alert(`✅ ${resultado.message || '¡Proveedores autorizados con éxito en Interbanking!'}`);
+          const cant = Number(resultado.cantidad || 0);
+          aplicarEstadoVisualBtnAutorizar('verde', cant > 0 ? `Autorizados (${cant})` : '¡Autorizados!', resultado.message || '');
         }
       } catch (err) {
         detenerProgresoInlineAutorizarProv();
         console.error(err);
         const msg = (err && err.message) ? err.message : String(err);
-        if (!msg.toLowerCase().includes('cancelad')) {
-          if (/failed to fetch|networkerror/i.test(msg)) {
-            alert(
-              '❌ No se pudo conectar con el bot local (http://127.0.0.1:5000).\n\n' +
-              'Asegurate de tener el bot corriendo (iniciar_en_segundo_plano.bat) y actualizado desde ⚙️ Ajustes.'
-            );
-          } else {
-            alert(`❌ Error al autorizar proveedores:\n${msg}`);
-          }
+        if (msg.toLowerCase().includes('cancelad')) {
+          aplicarEstadoVisualBtnAutorizar('normal');
+        } else if (/failed to fetch|networkerror/i.test(msg)) {
+          aplicarEstadoVisualBtnAutorizar('rojo', 'Bot desconectado', 'No se pudo conectar con http://127.0.0.1:5000');
+        } else {
+          aplicarEstadoVisualBtnAutorizar('rojo', 'Error al autorizar', msg);
         }
       } finally {
         detenerProgresoInlineAutorizarProv();
         autorizandoProveedoresActivo = false;
         if (btn) btn.disabled = false;
-        if (texto) texto.textContent = 'Autorizar Proveedores';
         renderEstadoAvisoAutorizarProv();
       }
     }

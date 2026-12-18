@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-10"
+BOT_VERSION = "2026.12.18-11"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -4164,13 +4164,63 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
                     except Exception:
                         pass
 
-                actualizar_estado("¡Proveedores autorizados en Interbanking!", 100)
-                logger.info("Autorización completada con éxito (%d proveedor/es).", cantidad_estimada)
+                # Verificar si quedaron proveedores pendientes (ej. cargados por el mismo usuario) sin volver a tocar nada
+                cant_inicial = cantidad_estimada
+                if frame_tabla is not None:
+                    try:
+                        tbody_cbs = await frame_tabla.locator('tbody input[type="checkbox"]:visible').count()
+                        if tbody_cbs > 0:
+                            cant_inicial = tbody_cbs
+                    except Exception:
+                        pass
+
+                await asyncio.sleep(1.5)
+                restantes = 0
+                try:
+                    post_sib = await _inspeccionar_sib1_autorizaciones(sib_page)
+                    if post_sib.get("estado") == "sin_registros":
+                        restantes = 0
+                    elif post_sib.get("frame_tabla") is not None:
+                        ft_post = post_sib["frame_tabla"]
+                        try:
+                            tbody_post = await ft_post.locator('tbody input[type="checkbox"]:visible').count()
+                            if tbody_post > 0:
+                                restantes = tbody_post
+                            else:
+                                all_post = await ft_post.locator('input[type="checkbox"]:visible').count()
+                                restantes = max(0, all_post - 1) if all_post > 1 else all_post
+                        except Exception:
+                            pass
+                    elif post_sib.get("estado") == "ver_pendiente":
+                        # Volvió al Listado de Autorizaciones porque quedaron pendientes (ej. los propios)
+                        try:
+                            ctx_v = post_sib.get("ctx_ver") or sib_page
+                            txt_cant = (await ctx_v.locator("tbody tr td").first.inner_text(timeout=400)).strip()
+                            restantes = int(re.sub(r"\D", "", txt_cant) or "1")
+                        except Exception:
+                            restantes = 1
+                except Exception:
+                    restantes = 0
+
+                parcial = restantes > 0
+                autorizados = max(0, cant_inicial - restantes) if parcial else cant_inicial
+                if parcial:
+                    msg_fin = f"Autorizados {autorizados} de {cant_inicial} (quedan {restantes} sin autorizar, ej. tuyos)."
+                    actualizar_estado(msg_fin, 100)
+                    logger.info("Autorización parcial: %s", msg_fin)
+                else:
+                    msg_fin = f"¡Listo! Se autorizaron todos ({autorizados} proveedor/es)."
+                    actualizar_estado(msg_fin, 100)
+                    logger.info("Autorización completada con éxito (%d proveedor/es).", autorizados)
+
                 return {
                     "ok": True,
                     "sin_pendientes": False,
-                    "cantidad": cantidad_estimada,
-                    "message": f"¡Listo! Se autorizaron {cantidad_estimada} proveedor(es) en Interbanking.",
+                    "parcial": parcial,
+                    "cantidad": autorizados,
+                    "restantes": restantes,
+                    "total_inicial": cant_inicial,
+                    "message": msg_fin,
                 }
             finally:
                 if page is not None:
