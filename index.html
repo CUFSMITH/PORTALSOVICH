@@ -2684,10 +2684,26 @@
       btnGuardar.disabled = false;
 
       renderTotalesPorCuenta(totalesPorCuenta);
-      if (typeof renderSaldosCards === 'function') renderSaldosCards();
+    }
+
+    let ultimoTotalesPorCuenta = null;
+
+    function buscarSaldoCuentaParaTotales(ctaKey) {
+      if (!saldosState || !Array.isArray(saldosState.saldos)) return null;
+      const k = (ctaKey || '').toString().trim().toUpperCase();
+      if (!k || k === 'S/D' || k === '133-3') return null;
+      return saldosState.saldos.find(s => {
+        const apodo = (s.apodo || '').toString().trim().toUpperCase();
+        if (!apodo) return false;
+        if (apodo === k) return true;
+        if (k.length >= 3 && apodo.startsWith(k)) return true;
+        if (apodo === '288' && k.includes('GALICIA')) return true;
+        return false;
+      }) || null;
     }
 
     function renderTotalesPorCuenta(totalesMap) {
+      ultimoTotalesPorCuenta = totalesMap;
       const container = document.getElementById('cuentasDesglose');
       if (!container) return;
       const cuentas = Object.keys(totalesMap);
@@ -2695,12 +2711,41 @@
         container.innerHTML = `<p class="text-gray-400 italic text-[10px]">Sin datos rey</p>`;
         return;
       }
-      container.innerHTML = cuentas.map(cta => `
-        <div class="flex justify-between items-center border-b border-gray-100 pb-0.5 text-[9px]">
-          <span class="font-bold text-blue-900">${cta}:</span>
-          <span class="font-bold text-green-800 font-mono">$${totalesMap[cta].toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-        </div>
-      `).join('');
+      const umbral = (saldosState && Number(saldosState.umbral_minimo)) || 250000;
+      const filasHtml = cuentas.map(cta => {
+        const gasto = Number(totalesMap[cta]) || 0;
+        const gastoStr = `$${gasto.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const saldoObj = buscarSaldoCuentaParaTotales(cta);
+        let restStr = 'S/D';
+        let restColor = '#9ca3af';
+        if (saldoObj && saldoObj.saldo_str && !/no detectado|error|sin credenciales/i.test(saldoObj.saldo_str)) {
+          const restNum = (Number(saldoObj.saldo_num) || 0) - gasto;
+          restStr = `$${restNum.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+          if (restNum < 0) restColor = '#dc2626';
+          else if (restNum < umbral) restColor = '#d97706';
+          else restColor = '#1e3a8a';
+        }
+        return `
+          <tr class="border-b border-gray-100 text-[9px]">
+            <td class="font-bold text-blue-900 py-0.5 pr-1 whitespace-nowrap">${escapeHtml(cta)}:</td>
+            <td class="text-right font-bold text-green-800 font-mono py-0.5 px-1 whitespace-nowrap">${gastoStr}</td>
+            <td class="text-right font-bold font-mono py-0.5 pl-1 whitespace-nowrap" style="color: ${restColor};">${restStr}</td>
+          </tr>
+        `;
+      }).join('');
+
+      container.innerHTML = `
+        <table class="w-full border-collapse">
+          <thead>
+            <tr class="border-b border-gray-200 text-[8px] text-gray-500 uppercase">
+              <th class="text-left pb-0.5">Cta</th>
+              <th class="text-right pb-0.5 px-1">Total hoy</th>
+              <th class="text-right pb-0.5 pl-1">Saldo restante (aprox)</th>
+            </tr>
+          </thead>
+          <tbody>${filasHtml}</tbody>
+        </table>
+      `;
     }
 
     function vaciarConsolidadoDiario() {
@@ -4902,17 +4947,12 @@
       let hayAlertaRoja = false;
       let hayAlertaNaranja = false;
 
-      const gastosHoyMap = obtenerGastosArsPorCuentaHoy();
-
-      // 1. Renderizar barra fija superior (Saldo actual + Gastado hoy + Queda aprox)
+      // 1. Renderizar barra fija superior (estilo cotización del dólar)
       if (tickerItems) {
         tickerItems.innerHTML = saldosState.saldos.map(cta => {
           const saldoNum = Number(cta.saldo_num) || 0;
           const sinLectura = !cta.saldo_str || /no detectado|error|sin credenciales/i.test(cta.saldo_str);
           if (!sinLectura) total += saldoNum;
-
-          const gastoHoy = obtenerGastoHoyParaSaldo(cta, gastosHoyMap);
-          const quedaAprox = saldoNum - gastoHoy;
 
           let dotColor = '#22c55e';
           let borderColor = 'rgba(34, 197, 94, 0.35)';
@@ -4933,29 +4973,18 @@
             valueColor = '#fde68a';
           }
 
-          let quedaColor = '#86efac';
-          if (sinLectura) quedaColor = '#9ca3af';
-          else if (quedaAprox < 0) quedaColor = '#fca5a5';
-          else if (quedaAprox < umbral) quedaColor = '#fde68a';
-
-          const gastoTxt = gastoHoy > 0 ? `-${formatearPesoSaldos(gastoHoy)}` : '$0,00';
-          const quedaTxt = sinLectura ? 'S/D' : formatearPesoSaldos(quedaAprox);
           const bancoCorto = (cta.banco || '').toUpperCase() === 'GALICIA' ? 'GAL' : (cta.banco || '').toUpperCase();
-
           return `
-            <div class="inline-flex flex-col px-2 py-0.5 rounded bg-black/45 border leading-tight" style="border-color: ${borderColor};" title="${escapeHtml(cta.banco || '')} Cuenta ${escapeHtml(cta.apodo || '')} (N° ${escapeHtml(cta.cuenta || '')})&#10;Saldo: ${escapeHtml(cta.saldo_str || 'S/D')} | Gastado hoy: ${gastoTxt} | Queda aprox: ${quedaTxt}">
-              <div class="flex items-center gap-1.5">
-                <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: ${dotColor};"></span>
-                <span class="text-[9.5px] font-bold text-gray-300 uppercase">${escapeHtml(bancoCorto)} ${escapeHtml(cta.apodo || '')}</span>
-                <span class="text-[11px] font-mono font-black" style="color: ${valueColor};">${escapeHtml(cta.saldo_str || 'S/D')}</span>
-              </div>
-              <div class="flex items-center gap-2 pl-3 text-[9px] font-mono border-t border-white/10 mt-0.5 pt-0.5">
-                <span class="text-amber-300" title="Gastado hoy en el consolidado">Hoy: <b>${gastoTxt}</b></span>
-                <span style="color: ${quedaColor};" title="Saldo aproximado restante">Queda: <b>${quedaTxt}</b></span>
-              </div>
+            <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/40 border" style="border-color: ${borderColor};" title="${escapeHtml(cta.banco || '')} Cuenta ${escapeHtml(cta.apodo || '')} (N° ${escapeHtml(cta.cuenta || '')})">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: ${dotColor};"></span>
+              <span class="text-[10px] font-bold text-gray-300 uppercase">${escapeHtml(bancoCorto)} ${escapeHtml(cta.apodo || '')}</span>
+              <span class="text-[11px] font-mono font-black" style="color: ${valueColor};">${escapeHtml(cta.saldo_str || 'S/D')}</span>
             </div>
           `;
         }).join('');
+      }
+      if (typeof ultimoTotalesPorCuenta === 'object' && ultimoTotalesPorCuenta !== null && typeof renderTotalesPorCuenta === 'function') {
+        renderTotalesPorCuenta(ultimoTotalesPorCuenta);
       }
 
       if (tickerDot) {
