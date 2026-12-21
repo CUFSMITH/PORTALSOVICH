@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.21-1"
+BOT_VERSION = "2026.12.21-2"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -418,6 +418,8 @@ def abrir_ubicacion_archivo(ruta_archivo: str) -> None:
 
 def escribir_archivo_seguro(carpeta_destino: str, nombre_base: str, ext: str, contenido: bytes) -> str:
     """Escribe el archivo en carpeta_destino; si está bloqueado en Windows, crea sufijo _2, _3, etc."""
+    if (ext or "").lower() == ".pdf" and _pdf_esta_en_blanco(contenido) and "(en blanco)" not in (nombre_base or "").lower():
+        nombre_base = f"{nombre_base} (en blanco)"
     candidato = os.path.join(carpeta_destino, f"{nombre_base}{ext}")
     try:
         with open(candidato, "wb") as f:
@@ -494,10 +496,13 @@ def descomprimir_y_limpiar_zip(ruta_zip: str, carpeta_destino: str, base_nombre:
         with open(ruta_zip, "rb") as f:
             cabecera = f.read(4)
         if cabecera == b"%PDF":
-            ruta_pdf = os.path.join(carpeta_destino, f"{base_nombre}.pdf")
-            if os.path.exists(ruta_pdf):
-                os.remove(ruta_pdf)
-            os.replace(ruta_zip, ruta_pdf)
+            with open(ruta_zip, "rb") as f_pdf:
+                contenido_pdf = f_pdf.read()
+            try:
+                os.remove(ruta_zip)
+            except Exception:
+                pass
+            ruta_pdf = escribir_archivo_seguro(carpeta_destino, base_nombre, ".pdf", contenido_pdf)
             return os.path.basename(ruta_pdf), os.path.abspath(ruta_pdf)
     except Exception:
         pass
