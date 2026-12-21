@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 
-BOT_VERSION = "2026.12.18-11"
+BOT_VERSION = "2026.12.21-1"
 URL_BOT_ACTUALIZACION = (
     os.getenv(
         "BOT_UPDATE_URL",
@@ -104,6 +104,25 @@ IB_CUIL = (
 ).strip()
 IB_USUARIO = (os.getenv("IB_USUARIO") or os.getenv("INTERBANKING_USUARIO") or "").strip()
 IB_PASSWORD = (os.getenv("IB_PASSWORD") or os.getenv("INTERBANKING_PASSWORD") or "").strip()
+
+
+IB_CONFIG_PATH = os.path.join(BASE_DIR, "interbanking_config.json")
+
+
+def _ib_leer_config() -> dict:
+    try:
+        with open(IB_CONFIG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _ib_credenciales() -> tuple[str, str, str]:
+    cfg = _ib_leer_config()
+    cuil = (cfg.get("cuil") or IB_CUIL or "").strip()
+    usuario = (cfg.get("usuario") or IB_USUARIO or "").strip()
+    password = (cfg.get("password") or IB_PASSWORD or "").strip()
+    return cuil, usuario, password
 
 GALICIA_USUARIO = (os.getenv("GALICIA_USUARIO") or os.getenv("BG_USUARIO") or "").strip()
 GALICIA_PASSWORD = (
@@ -719,15 +738,16 @@ async def manejar_pantalla_seguridad_o_login(page, token_ya_enviado: bool = Fals
                 inp_clave is not None,
             )
 
-            if inp_cuil is not None and IB_CUIL:
+            ib_cuil, ib_usr, ib_pwd = _ib_credenciales()
+            if inp_cuil is not None and ib_cuil:
                 await inp_cuil.click()
-                await inp_cuil.fill(IB_CUIL)
-            if inp_usuario is not None and IB_USUARIO:
+                await inp_cuil.fill(ib_cuil)
+            if inp_usuario is not None and ib_usr:
                 await inp_usuario.click()
-                await inp_usuario.fill(IB_USUARIO)
-            if inp_clave is not None and IB_PASSWORD:
+                await inp_usuario.fill(ib_usr)
+            if inp_clave is not None and ib_pwd:
                 await inp_clave.click()
-                await inp_clave.fill(IB_PASSWORD)
+                await inp_clave.fill(ib_pwd)
 
             await asyncio.sleep(0.5)
 
@@ -1598,6 +1618,62 @@ async def odoo_subir_comprobantes(body: OdooSubirRequest):
     return await asyncio.to_thread(_odoo_subir_lote_sync, body.pagos)
 
 
+
+class IBConfigRequest(BaseModel):
+    cuil: str = ""
+    usuario: str = ""
+    password: str = ""
+
+
+async def _ib_reiniciar_sesion_fondo():
+    async with gestor_sesiones._lock:
+        ctx = gestor_sesiones._ctx_fondo.get("interbanking")
+        gestor_sesiones._ctx_fondo["interbanking"] = None
+        gestor_sesiones._page_fondo["interbanking"] = None
+        if ctx is not None:
+            try:
+                await asyncio.wait_for(ctx.close(), timeout=4)
+            except Exception:
+                pass
+
+
+@app.get("/interbanking/estado")
+async def interbanking_estado():
+    cfg = _ib_leer_config()
+    cuil, usuario, password = _ib_credenciales()
+    origen = "portal" if (cfg.get("usuario") and cfg.get("password")) else ("env" if (IB_USUARIO and IB_PASSWORD) else "")
+    return {
+        "ok": True,
+        "configurado": bool(usuario and password),
+        "origen": origen,
+        "cuil": cuil,
+        "usuario": usuario,
+    }
+
+
+@app.post("/interbanking/configurar")
+async def interbanking_configurar(body: IBConfigRequest):
+    cuil = re.sub(r"\D", "", body.cuil or "")
+    usuario = (body.usuario or "").strip()
+    password = (body.password or "").strip()
+    if not cuil or not usuario or not password:
+        return {"ok": False, "error": "Completá CUIL, usuario y contraseña de Interbanking."}
+    with open(IB_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump({"cuil": cuil, "usuario": usuario, "password": password}, f)
+    await _ib_reiniciar_sesion_fondo()
+    return {"ok": True, "cuil": cuil, "usuario": usuario}
+
+
+@app.post("/interbanking/desconectar")
+async def interbanking_desconectar():
+    try:
+        os.remove(IB_CONFIG_PATH)
+    except FileNotFoundError:
+        pass
+    await _ib_reiniciar_sesion_fondo()
+    return {"ok": True}
+
+
 @app.get("/estado-bot")
 def obtener_estado_bot():
     return {
@@ -2009,7 +2085,8 @@ async def descargar_comprobante_api(datos: ComprobanteRequest):
 
     es_galicia = es_pago_galicia(datos)
 
-    if not es_galicia and (not IB_USUARIO or not IB_PASSWORD):
+    _, _ib_u, _ib_p = _ib_credenciales()
+    if not es_galicia and (not _ib_u or not _ib_p):
         raise HTTPException(
             status_code=500,
             detail="Faltan credenciales en el archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
@@ -2336,7 +2413,8 @@ async def _descargar_lote_interbanking(
     descargados: list,
     errores: list,
 ):
-    if not IB_USUARIO or not IB_PASSWORD:
+    _, _ib_u, _ib_p = _ib_credenciales()
+    if not _ib_u or not _ib_p:
         for item in pagos_ib:
             errores.append({
                 "beneficiario": item["proveedor_limpio"],
@@ -3016,10 +3094,11 @@ def extraer_zip_comprobantes_fecha(ruta_zip: str, carpeta_destino: str, etiqueta
 async def descargar_comprobantes_fecha_api(body: ComprobantesFechaRequest):
     global estado_global
 
-    if not IB_USUARIO or not IB_PASSWORD:
+    _, _ib_u, _ib_p = _ib_credenciales()
+    if not _ib_u or not _ib_p:
         raise HTTPException(
             status_code=500,
-            detail="Faltan credenciales en el archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
+            detail="Faltan credenciales de Interbanking. Cargalas en ⚙️ Ajustes o en tu archivo .env.",
         )
 
     try:
@@ -3365,7 +3444,8 @@ def enviar_telegram_saldos(datos_totales: list, hora_act: str):
 
 
 async def consultar_saldos_interbanking():
-    if not IB_USUARIO or not IB_PASSWORD:
+    _, _ib_u, _ib_p = _ib_credenciales()
+    if not _ib_u or not _ib_p:
         return [
             {
                 "banco": meta["banco"],
@@ -4248,10 +4328,11 @@ async def ejecutar_autorizacion_proveedores_interbanking() -> dict:
 async def autorizar_proveedores_api():
     global estado_global
 
-    if not IB_USUARIO or not IB_PASSWORD:
+    _, _ib_u, _ib_p = _ib_credenciales()
+    if not _ib_u or not _ib_p:
         raise HTTPException(
             status_code=500,
-            detail="Faltan credenciales de Interbanking en tu archivo .env (INTERBANKING_USUARIO / INTERBANKING_PASSWORD).",
+            detail="Faltan credenciales de Interbanking. Cargalas en ⚙️ Ajustes o en tu archivo .env.",
         )
 
     await asegurar_bot_libre(

@@ -1254,6 +1254,28 @@
           <div class="text-[10px] text-gray-500 mt-1">La clave se guarda solo en el bot de esta PC (nunca en la nube ni en GitHub). Cada compañero carga la suya.</div>
         </fieldset>
 
+        <!-- Usuario de Interbanking por PC (sin tocar el archivo .env) -->
+        <fieldset class="border border-[#a8b4be] bg-white p-3 rounded-xl shadow-sm">
+          <legend class="font-bold text-xs text-blue-900 px-1.5">🏦 Usuario de Interbanking (sin editar .env)</legend>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+            <label class="font-bold text-gray-700">CUIL
+              <input id="ibConfigCuil" type="text" placeholder="Ej: 20123456789" class="w-full border border-gray-300 rounded px-2 py-1 font-normal font-mono" />
+            </label>
+            <label class="font-bold text-gray-700">Usuario
+              <input id="ibConfigUsuario" type="text" autocomplete="off" class="w-full border border-gray-300 rounded px-2 py-1 font-normal" />
+            </label>
+            <label class="font-bold text-gray-700">Contraseña
+              <input id="ibConfigPassword" type="password" autocomplete="new-password" class="w-full border border-gray-300 rounded px-2 py-1 font-normal" />
+            </label>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 mt-2">
+            <button type="button" onclick="guardarConfigInterbanking()" class="ios-btn-green font-bold text-xs px-3 py-1.5 rounded">💾 Guardar usuario</button>
+            <button type="button" onclick="borrarConfigInterbanking()" class="ios-btn-red font-bold text-xs px-3 py-1.5 rounded">Borrar</button>
+            <span id="ibConfigEstadoMsg" class="text-[11px] text-gray-600">Consultando...</span>
+          </div>
+          <div class="text-[10px] text-gray-500 mt-1">Se guarda solo en el bot de esta PC (<code class="font-mono">interbanking_config.json</code>), nunca en la nube. Si lo dejás vacío, usa el <code class="font-mono">.env</code>.</div>
+        </fieldset>
+
         <!-- Barra de progreso en vivo -->
         <div id="saldosProgresoBox" class="hidden bg-white border border-blue-400 rounded-xl p-3 space-y-2 shadow-sm">
           <div class="flex items-center justify-between gap-2">
@@ -1958,6 +1980,7 @@
         document.getElementById('sec-ajustes').classList.remove('hidden');
         inicializarSeccionSaldos();
         if (typeof refrescarEstadoOdoo === 'function') refrescarEstadoOdoo();
+        if (typeof refrescarEstadoInterbanking === 'function') refrescarEstadoInterbanking();
       } else {
         document.getElementById('sec-verificador').classList.remove('hidden');
       }
@@ -2661,6 +2684,7 @@
       btnGuardar.disabled = false;
 
       renderTotalesPorCuenta(totalesPorCuenta);
+      if (typeof renderSaldosCards === 'function') renderSaldosCards();
     }
 
     function renderTotalesPorCuenta(totalesMap) {
@@ -4302,6 +4326,101 @@
       }
     }
 
+    function obtenerGastosArsPorCuentaHoy() {
+      const map = {};
+      if (!Array.isArray(lotesConsolidados)) return map;
+      lotesConsolidados.forEach(lote => {
+        (lote.registros || []).forEach(d => {
+          if (d.esGaliciaManualUSD) return;
+          const k = (d.cuenta || '').toString().trim().toUpperCase();
+          if (!k || k === 'S/D' || k === '133-3') return;
+          map[k] = (map[k] || 0) + parsearImporteANumero(d.importe);
+        });
+      });
+      return map;
+    }
+
+    function obtenerGastoHoyParaSaldo(cta, gastosMap) {
+      const apodo = (cta.apodo || '').toString().trim().toUpperCase();
+      if (!apodo) return 0;
+      let suma = 0;
+      Object.keys(gastosMap).forEach(k => {
+        if (k === apodo) {
+          suma += gastosMap[k];
+        } else if (k.length >= 3 && apodo.startsWith(k)) {
+          suma += gastosMap[k];
+        } else if (apodo === '288' && k.includes('GALICIA')) {
+          suma += gastosMap[k];
+        }
+      });
+      return suma;
+    }
+
+    async function refrescarEstadoInterbanking() {
+      const msg = document.getElementById('ibConfigEstadoMsg');
+      if (!msg) return;
+      try {
+        const r = await fetch('http://127.0.0.1:5000/interbanking/estado');
+        if (!r.ok) throw new Error('bot viejo');
+        const d = await r.json();
+        if (!d.configurado) {
+          msg.textContent = '⚪ Sin usuario cargado';
+          msg.style.color = '#6b7280';
+          return;
+        }
+        if (d.cuil) document.getElementById('ibConfigCuil').value = d.cuil;
+        if (d.usuario) document.getElementById('ibConfigUsuario').value = d.usuario;
+        document.getElementById('ibConfigPassword').placeholder = '•••••••• (guardada en esta PC)';
+        msg.textContent = d.origen === 'portal'
+          ? `🟢 Configurado desde el portal (${d.usuario})`
+          : `🟢 Configurado desde .env (${d.usuario})`;
+        msg.style.color = '#15803d';
+      } catch (e) {
+        msg.textContent = '⚠️ Actualizá el bot para cargar usuario desde acá';
+        msg.style.color = '#b45309';
+      }
+    }
+
+    async function guardarConfigInterbanking() {
+      const msg = document.getElementById('ibConfigEstadoMsg');
+      const body = {
+        cuil: document.getElementById('ibConfigCuil').value,
+        usuario: document.getElementById('ibConfigUsuario').value,
+        password: document.getElementById('ibConfigPassword').value
+      };
+      msg.textContent = '⏳ Guardando...';
+      msg.style.color = '#1e3a8a';
+      try {
+        const r = await fetch('http://127.0.0.1:5000/interbanking/configurar', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        });
+        if (r.status === 404) throw new Error('Actualizá el bot en ⬆️ Actualizar Bot.');
+        const d = await r.json();
+        if (d.ok) {
+          document.getElementById('ibConfigPassword').value = '';
+          document.getElementById('ibConfigPassword').placeholder = '•••••••• (guardada en esta PC)';
+          msg.textContent = `🟢 Guardado (${d.usuario}). Se usará en las próximas consultas.`;
+          msg.style.color = '#15803d';
+        } else {
+          msg.textContent = '🔴 ' + (d.error || 'Error');
+          msg.style.color = '#b91c1c';
+        }
+      } catch (e) {
+        msg.textContent = '⚠️ ' + e.message;
+        msg.style.color = '#b45309';
+      }
+    }
+
+    async function borrarConfigInterbanking() {
+      if (!confirm('¿Borrar el usuario de Interbanking guardado desde el portal?')) return;
+      try { await fetch('http://127.0.0.1:5000/interbanking/desconectar', { method: 'POST' }); } catch (_) {}
+      document.getElementById('ibConfigPassword').value = '';
+      document.getElementById('ibConfigPassword').placeholder = '';
+      refrescarEstadoInterbanking();
+    }
+
+    window.addEventListener('load', () => { setTimeout(() => { if (typeof refrescarEstadoInterbanking === 'function') refrescarEstadoInterbanking(); }, 1600); });
+
     function limpiarFiltrosHistorial() {
       document.getElementById('filtroHistorialFechaDesde').value = "";
       document.getElementById('filtroHistorialFechaHasta').value = "";
@@ -4783,12 +4902,17 @@
       let hayAlertaRoja = false;
       let hayAlertaNaranja = false;
 
-      // 1. Renderizar barra fija superior (estilo cotización del dólar)
+      const gastosHoyMap = obtenerGastosArsPorCuentaHoy();
+
+      // 1. Renderizar barra fija superior (Saldo actual + Gastado hoy + Queda aprox)
       if (tickerItems) {
         tickerItems.innerHTML = saldosState.saldos.map(cta => {
           const saldoNum = Number(cta.saldo_num) || 0;
           const sinLectura = !cta.saldo_str || /no detectado|error|sin credenciales/i.test(cta.saldo_str);
           if (!sinLectura) total += saldoNum;
+
+          const gastoHoy = obtenerGastoHoyParaSaldo(cta, gastosHoyMap);
+          const quedaAprox = saldoNum - gastoHoy;
 
           let dotColor = '#22c55e';
           let borderColor = 'rgba(34, 197, 94, 0.35)';
@@ -4809,12 +4933,26 @@
             valueColor = '#fde68a';
           }
 
+          let quedaColor = '#86efac';
+          if (sinLectura) quedaColor = '#9ca3af';
+          else if (quedaAprox < 0) quedaColor = '#fca5a5';
+          else if (quedaAprox < umbral) quedaColor = '#fde68a';
+
+          const gastoTxt = gastoHoy > 0 ? `-${formatearPesoSaldos(gastoHoy)}` : '$0,00';
+          const quedaTxt = sinLectura ? 'S/D' : formatearPesoSaldos(quedaAprox);
           const bancoCorto = (cta.banco || '').toUpperCase() === 'GALICIA' ? 'GAL' : (cta.banco || '').toUpperCase();
+
           return `
-            <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/40 border" style="border-color: ${borderColor};" title="${escapeHtml(cta.banco || '')} Cuenta ${escapeHtml(cta.apodo || '')} (N° ${escapeHtml(cta.cuenta || '')})">
-              <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: ${dotColor};"></span>
-              <span class="text-[10px] font-bold text-gray-300 uppercase">${escapeHtml(bancoCorto)} ${escapeHtml(cta.apodo || '')}</span>
-              <span class="text-[11px] font-mono font-black" style="color: ${valueColor};">${escapeHtml(cta.saldo_str || 'S/D')}</span>
+            <div class="inline-flex flex-col px-2 py-0.5 rounded bg-black/45 border leading-tight" style="border-color: ${borderColor};" title="${escapeHtml(cta.banco || '')} Cuenta ${escapeHtml(cta.apodo || '')} (N° ${escapeHtml(cta.cuenta || '')})&#10;Saldo: ${escapeHtml(cta.saldo_str || 'S/D')} | Gastado hoy: ${gastoTxt} | Queda aprox: ${quedaTxt}">
+              <div class="flex items-center gap-1.5">
+                <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: ${dotColor};"></span>
+                <span class="text-[9.5px] font-bold text-gray-300 uppercase">${escapeHtml(bancoCorto)} ${escapeHtml(cta.apodo || '')}</span>
+                <span class="text-[11px] font-mono font-black" style="color: ${valueColor};">${escapeHtml(cta.saldo_str || 'S/D')}</span>
+              </div>
+              <div class="flex items-center gap-2 pl-3 text-[9px] font-mono border-t border-white/10 mt-0.5 pt-0.5">
+                <span class="text-amber-300" title="Gastado hoy en el consolidado">Hoy: <b>${gastoTxt}</b></span>
+                <span style="color: ${quedaColor};" title="Saldo aproximado restante">Queda: <b>${quedaTxt}</b></span>
+              </div>
             </div>
           `;
         }).join('');
