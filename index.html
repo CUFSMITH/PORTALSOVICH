@@ -4264,9 +4264,10 @@
             <input type="text" id="sueltoNombre" placeholder="Ej: Proveedor SA" style="width:100%;border:1px solid #9ca3af;border-radius:6px;padding:5px 8px;margin-top:2px" />
           </label>
         </div>
-        <div style="display:flex;gap:8px;justify-content:flex-end">
-          <button type="button" onclick="document.getElementById('modalComprobanteSuelto').remove()" style="padding:6px 12px;border-radius:6px;background:#e5e7eb;color:#1f2937;font-weight:700">Cancelar</button>
-          <button type="button" id="btnEjecutarSuelto" onclick="ejecutarDescargaComprobanteSuelto()" style="padding:6px 14px;border-radius:6px;background:#1d4ed8;color:#fff;font-weight:700">📑 Buscar y Descargar</button>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end">
+          <button type="button" onclick="document.getElementById('modalComprobanteSuelto').remove()" style="padding:6px 10px;border-radius:6px;background:#e5e7eb;color:#1f2937;font-weight:700">Cancelar</button>
+          <button type="button" id="btnEjecutarSuelto" onclick="ejecutarDescargaComprobanteSuelto(false)" style="padding:6px 12px;border-radius:6px;background:#1d4ed8;color:#fff;font-weight:700">📑 Solo descargar</button>
+          <button type="button" id="btnEjecutarSueltoOdoo" onclick="ejecutarDescargaComprobanteSuelto(true)" style="display:none;padding:6px 12px;border-radius:6px;background:#7c3aed;color:#fff;font-weight:700">🟣 Descargar y Subir a OP</button>
         </div>
       </div>`;
       document.body.appendChild(ov);
@@ -4295,20 +4296,22 @@
         document.getElementById('sueltoImporte').value = d.importe || '';
         document.getElementById('sueltoNombre').value = d.beneficiario || '';
         if (est) {
-          est.textContent = `🟢 ${d.numero} (${d.beneficiario}) — al confirmar, se descarga y se sube a esta OP.`;
+          est.textContent = `🟢 ${d.numero} (${d.beneficiario}) — elegí si solo descargar o subirlo también a esta OP.`;
           est.style.color = '#15803d';
         }
-        const btnOk = document.getElementById('btnEjecutarSuelto');
-        if (btnOk) btnOk.textContent = '🟣 Descargar y Subir a OP';
+        const btnOdoo = document.getElementById('btnEjecutarSueltoOdoo');
+        if (btnOdoo) btnOdoo.style.display = 'inline-block';
       } catch (e) {
         sueltoOdooPagoId = null;
+        const btnOdoo = document.getElementById('btnEjecutarSueltoOdoo');
+        if (btnOdoo) btnOdoo.style.display = 'none';
         if (est) { est.textContent = '🔴 ' + (e.message || e); est.style.color = '#b91c1c'; }
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Extraer datos'; }
       }
     }
 
-    async function ejecutarDescargaComprobanteSuelto() {
+    async function ejecutarDescargaComprobanteSuelto(subirAOdoo = false) {
       const banco = document.getElementById('sueltoBanco').value || 'interbanking';
       const cuit = (document.getElementById('sueltoCuit').value || '').replace(/\D/g, '');
       const fechaIso = (document.getElementById('sueltoFecha').value || '').trim();
@@ -4339,7 +4342,7 @@
         banco
       );
 
-      if (pagoIdOdoo) {
+      if (subirAOdoo && pagoIdOdoo) {
         try {
           const r = await fetch('http://127.0.0.1:5000/odoo/subir-comprobantes', {
             method: 'POST',
