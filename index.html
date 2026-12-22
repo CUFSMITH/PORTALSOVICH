@@ -2290,8 +2290,21 @@
     function actualizarBarraSeleccionAudit() {
       const total = ultimosDatosProcesados.length;
       const cant = seleccionadosAudit.size;
+      let montoSelAudit = 0;
+      if (cant > 0) {
+        ultimosDatosProcesados.forEach((d, idx) => {
+          if (seleccionadosAudit.has(idx)) {
+            montoSelAudit += parsearImporteANumero(d.importe);
+          }
+        });
+      }
       const badge = document.getElementById('contadorSeleccionAudit');
-      if (badge) badge.textContent = `${cant} seleccionado${cant === 1 ? '' : 's'}`;
+      if (badge) {
+        const montoFmt = montoSelAudit.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        badge.textContent = cant > 0
+          ? `${cant} seleccionado${cant === 1 ? '' : 's'} · Total: $${montoFmt}`
+          : '0 seleccionados';
+      }
 
       const todosMarcados = total > 0 && cant === total;
       const chkHead = document.getElementById('chkSelectAllAudit');
@@ -3543,9 +3556,20 @@
       const visiblesSeleccionados = filtrados.filter(item => seleccionadosHistorial.has(String(item.id))).length;
       const totalSeleccionados = seleccionadosHistorial.size;
 
+      let montoTotalSeleccionado = 0;
+      if (totalSeleccionados > 0) {
+        historialPagos.forEach(item => {
+          if (seleccionadosHistorial.has(String(item.id))) {
+            montoTotalSeleccionado += parsearImporteANumero(item.importe);
+          }
+        });
+      }
       const badge = document.getElementById('contadorSeleccionHistorial');
       if (badge) {
-        badge.textContent = `${totalSeleccionados} seleccionado${totalSeleccionados === 1 ? '' : 's'}`;
+        const montoFmt = montoTotalSeleccionado.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        badge.textContent = totalSeleccionados > 0
+          ? `${totalSeleccionados} seleccionado${totalSeleccionados === 1 ? '' : 's'} · Total: $${montoFmt}`
+          : '0 seleccionados';
       }
 
       const btnDescargar = document.getElementById('btnDescargarSeleccionadosHistorial');
