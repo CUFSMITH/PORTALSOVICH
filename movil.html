@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>MEGA PORTAL · Móvil</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f1f5f9; -webkit-tap-highlight-color: transparent; }
+    .safe-pb { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 72px); }
+    .nav-safe-pb { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  </style>
+</head>
+<body class="text-slate-900 min-h-screen">
+
+  <!-- PANTALLA DE LOGIN -->
+  <div id="loginView" class="min-h-screen flex items-center justify-center p-4 bg-slate-900">
+    <div class="w-full max-w-sm bg-white rounded-2xl shadow-2xl p-6 space-y-4">
+      <div class="text-center space-y-1">
+        <div class="text-3xl">🏋🏿‍♂️</div>
+        <h1 class="text-lg font-black text-slate-900">MEGA PORTAL · MÓVIL</h1>
+        <p class="text-xs text-slate-500">Solo lectura en la nube (Saldos, Pagos del Día e Historial)</p>
+      </div>
+      <form id="loginForm" class="space-y-3" onsubmit="event.preventDefault(); iniciarSesionMovil();">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Email</label>
+          <input id="loginEmail" type="email" required autocomplete="email" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="usuario@argeninta.org.ar" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Contraseña</label>
+          <input id="loginPass" type="password" required autocomplete="current-password" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="••••••••" />
+        </div>
+        <div id="loginError" class="hidden text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5"></div>
+        <button id="btnLogin" type="submit" class="w-full bg-blue-700 active:bg-blue-800 text-white font-bold py-3 rounded-xl text-sm shadow">
+          🔓 Entrar al Portal
+        </button>
+      </form>
+      <div class="text-center pt-1">
+        <a href="index.html" class="text-[11px] text-slate-400 underline">Ir a versión PC</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- APP PRINCIPAL -->
+  <div id="appView" class="hidden min-h-screen safe-pb">
+    <!-- HEADER -->
+    <header class="sticky top-0 z-30 bg-slate-900 text-white px-4 py-3 shadow-md flex items-center justify-between gap-2">
+      <div class="min-w-0">
+        <div class="font-black text-sm tracking-tight flex items-center gap-1.5 truncate">
+          <span>🏋🏿‍♂️</span><span>MEGA PORTAL</span>
+        </div>
+        <div id="headerSub" class="text-[11px] text-slate-400 truncate">Conectado a la nube</div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btnSyncMovil" onclick="cargarTodoMovil(true)" class="bg-blue-600 active:bg-blue-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1">
+          <span>🔄</span><span>Actualizar</span>
+        </button>
+        <button onclick="cerrarSesionMovil()" class="bg-slate-700 active:bg-slate-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg" title="Cerrar sesión">🔒</button>
+      </div>
+    </header>
+
+    <!-- CONTENIDO -->
+    <main class="p-3 space-y-3 max-w-2xl mx-auto">
+
+      <!-- TAB 1: MONITOR DE SALDOS -->
+      <section id="tab-saldos" class="space-y-3">
+        <div class="rounded-2xl p-4 text-white shadow-md" style="background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);">
+          <div class="flex items-center justify-between text-xs text-blue-200">
+            <span class="font-bold uppercase tracking-wider">Total Consolidado</span>
+            <span id="saldosSyncInfo" class="font-mono text-[11px]">Sin datos</span>
+          </div>
+          <div id="saldosTotalGeneral" class="text-2xl font-black font-mono mt-1">$0,00</div>
+          <div class="text-[11px] text-blue-200/80 mt-1">Se actualiza automáticamente cuando alguien consulta saldos desde la PC.</div>
+        </div>
+
+        <div id="saldosCardsList" class="space-y-2.5">
+          <div class="bg-white rounded-xl p-6 text-center text-xs text-slate-500 border border-slate-200">Cargando saldos desde la nube...</div>
+        </div>
+      </section>
+
+      <!-- TAB 2: PAGOS DEL DÍA -->
+      <section id="tab-dia" class="hidden space-y-3">
+        <div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-slate-500 uppercase">Resumen del Día</span>
+            <span id="diaFechaBadge" class="text-xs font-mono font-bold bg-blue-50 text-blue-800 px-2 py-0.5 rounded">--/--/--</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div class="bg-slate-50 rounded-xl p-2.5 border border-slate-200">
+              <div class="text-[10px] font-bold text-slate-500 uppercase">Pagos Totales</div>
+              <div id="diaTotalPagos" class="text-lg font-black font-mono text-slate-900">0</div>
+            </div>
+            <div class="bg-emerald-50 rounded-xl p-2.5 border border-emerald-200">
+              <div class="text-[10px] font-bold text-emerald-700 uppercase">Monto Total</div>
+              <div id="diaMontoTotal" class="text-lg font-black font-mono text-emerald-800">$0,00</div>
+            </div>
+          </div>
+          <div id="diaPorCuentaBox" class="pt-1 border-t border-slate-100"></div>
+        </div>
+
+        <div id="diaLotesList" class="space-y-2.5">
+          <div class="bg-white rounded-xl p-6 text-center text-xs text-slate-500 border border-slate-200">No hay pagos cargados en el día.</div>
+        </div>
+      </section>
+
+      <!-- TAB 3: HISTORIAL -->
+      <section id="tab-historial" class="hidden space-y-3">
+        <div class="bg-white rounded-2xl p-3 border border-slate-200 shadow-sm space-y-2">
+          <input id="histBuscar" type="search" oninput="renderHistorialMovilDebounce()" placeholder="🔍 Buscar por nombre, CUIT, lote, CBU o cuenta..." class="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Desde</label>
+              <input id="histDesde" type="date" onchange="renderHistorialMovilDebounce()" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono bg-white" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Hasta</label>
+              <input id="histHasta" type="date" onchange="renderHistorialMovilDebounce()" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono bg-white" />
+            </div>
+          </div>
+          <div class="flex items-center justify-between text-xs pt-1 border-t border-slate-100">
+            <span id="histResumenCount" class="font-bold text-slate-600">0 pagos</span>
+            <span id="histResumenMonto" class="font-mono font-black text-emerald-700">$0,00</span>
+          </div>
+        </div>
+
+        <div id="histLista" class="space-y-2"></div>
+      </section>
+
+    </main>
+
+    <!-- NAVEGACIÓN INFERIOR -->
+    <nav class="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 shadow-lg nav-safe-pb">
+      <div class="max-w-2xl mx-auto grid grid-cols-3">
+        <button id="nav-saldos" onclick="cambiarTabMovil('saldos')" class="py-2.5 flex flex-col items-center gap-0.5 text-blue-700 font-bold border-t-2 border-blue-700">
+          <span class="text-lg leading-none">💰</span>
+          <span class="text-[11px]">Saldos</span>
+        </button>
+        <button id="nav-dia" onclick="cambiarTabMovil('dia')" class="py-2.5 flex flex-col items-center gap-0.5 text-slate-500 font-semibold border-t-2 border-transparent">
+          <span class="text-lg leading-none">📋</span>
+          <span class="text-[11px]">Pagos del Día</span>
+        </button>
+        <button id="nav-historial" onclick="cambiarTabMovil('historial')" class="py-2.5 flex flex-col items-center gap-0.5 text-slate-500 font-semibold border-t-2 border-transparent">
+          <span class="text-lg leading-none">📜</span>
+          <span class="text-[11px]">Historial</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://sspqyfikjejylicmczjk.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_hplsUQ6Bed67XiqijvnnWQ_1QVM-YgB';
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    let usuarioActual = null;
+    let saldosCloud = { saldos: [], hora_actualizacion: '', fecha_actualizacion: '', umbral_minimo: 250000 };
+    let lotesDia = [];
+    let fechaDia = new Date();
+    let historial = [];
+    let usuariosNombres = {};
+    let limiteHistorial = 80;
+    let timerDebounce = null;
+    const cacheFechas = new Map();
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function parseImporte(txt) {
+      if (typeof txt === 'number') return txt;
+      let s = String(txt || '').replace(/[^0-9,.\-]/g, '');
+      if (s.includes(',') && s.includes('.')) {
+        s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+      } else if (s.includes(',')) {
+        s = s.replace(',', '.');
+      }
+      const n = parseFloat(s);
+      return isNaN(n) ? 0 : n;
+    }
+
+    function fmtPeso(n) {
+      return '$' + Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function parseFechaObj(fechaStr) {
+      if (cacheFechas.has(fechaStr)) return cacheFechas.get(fechaStr);
+      let d = new Date(0);
+      if (fechaStr && fechaStr.includes('/')) {
+        const p = fechaStr.split('/');
+        if (p.length >= 3) {
+          let y = parseInt(p[2], 10);
+          if (y < 100) y += 2000;
+          d = new Date(y, parseInt(p[1], 10) - 1, parseInt(p[0], 10));
+        }
+      }
+      cacheFechas.set(fechaStr, d);
+      return d;
+    }
+
+    function cambiarTabMovil(tab) {
+      ['saldos', 'dia', 'historial'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+        const btn = document.getElementById('nav-' + t);
+        if (t === tab) {
+          btn.className = 'py-2.5 flex flex-col items-center gap-0.5 text-blue-700 font-bold border-t-2 border-blue-700';
+        } else {
+          btn.className = 'py-2.5 flex flex-col items-center gap-0.5 text-slate-500 font-semibold border-t-2 border-transparent';
+        }
+      });
+    }
+
+    async function iniciarSesionMovil() {
+      const email = document.getElementById('loginEmail').value.trim();
+      const password = document.getElementById('loginPass').value;
+      const errBox = document.getElementById('loginError');
+      const btn = document.getElementById('btnLogin');
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = '⏳ Ingresando...';
+      try {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        usuarioActual = data.user;
+        mostrarAppMovil();
+      } catch (e) {
+        errBox.textContent = e.message || 'No se pudo iniciar sesión.';
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔓 Entrar al Portal';
+      }
+    }
+
+    async function cerrarSesionMovil() {
+      await sb.auth.signOut();
+      usuarioActual = null;
+      document.getElementById('appView').classList.add('hidden');
+      document.getElementById('loginView').classList.remove('hidden');
+    }
+
+    function mostrarAppMovil() {
+      document.getElementById('loginView').classList.add('hidden');
+      document.getElementById('appView').classList.remove('hidden');
+      const nombre = (usuarioActual && usuarioActual.email) ? usuarioActual.email.split('@')[0] : 'Usuario';
+      document.getElementById('headerSub').textContent = `👤 ${nombre} · Solo nube`;
+      cargarTodoMovil(false);
+    }
+
+    async function cargarTodoMovil(manual) {
+      const btn = document.getElementById('btnSyncMovil');
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Cargando...</span>'; }
+      try {
+        // 1. Estado del día propio en la nube
+        const { data: est } = await sb.from('estado_portal').select('*').eq('user_id', usuarioActual.id).maybeSingle();
+        if (est) {
+          lotesDia = Array.isArray(est.lotes_consolidados) ? est.lotes_consolidados : [];
+          fechaDia = est.fecha_seleccionada ? new Date(est.fecha_seleccionada) : new Date();
+        } else {
+          lotesDia = [];
+        }
+
+        // 2. Historial compartido + saldos en la nube + nombres de usuarios
+        let todos = [];
+        let desde = 0;
+        const pageSize = 1000;
+        while (true) {
+          const { data, error } = await sb
+            .from('historial_pagos')
+            .select('id, fecha, lote, cuit, beneficiario, importe, cbu, cuenta, user_id, updated_at')
+            .range(desde, desde + pageSize - 1);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          data.forEach(row => {
+            const idStr = String(row.id || '');
+            if (idStr === '__SISTEMA_SALDOS_ACTUALES__' && row.beneficiario) {
+              try {
+                const parsed = JSON.parse(row.beneficiario);
+                if (parsed && Array.isArray(parsed.saldos)) saldosCloud = parsed;
+              } catch (_) {}
+            } else if (idStr.startsWith('__SISTEMA_USUARIO_') && row.user_id) {
+              usuariosNombres[String(row.user_id)] = row.beneficiario || '';
+            } else if (!idStr.startsWith('__SISTEMA_')) {
+              todos.push(row);
+            }
+          });
+          if (data.length < pageSize) break;
+          desde += pageSize;
+        }
+        historial = todos.map(r => ({
+          id: r.id, fecha: r.fecha || '', lote: r.lote || '', cuit: r.cuit || '',
+          beneficiario: r.beneficiario || '', importe: r.importe || '0,00',
+          cbu: r.cbu || '', cuenta: r.cuenta || 'S/D',
+          user_id: r.user_id || '', updated_at: r.updated_at || ''
+        }));
+
+        renderSaldosMovil();
+        renderDiaMovil();
+        renderHistorialMovil();
+      } catch (e) {
+        if (manual) alert('❌ Error sincronizando: ' + (e.message || e));
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<span>🔄</span><span>Actualizar</span>'; }
+      }
+    }
+
+    function obtenerGastosHoyPorCuenta() {
+      const map = {};
+      (lotesDia || []).forEach(lote => {
+        (lote.registros || []).forEach(d => {
+          if (d.esGaliciaManualUSD) return;
+          let k = (d.cuenta || '').toString().trim().toUpperCase();
+          if (!k) k = 'S/D';
+          map[k] = (map[k] || 0) + parseImporte(d.importe);
+        });
+      });
+      return map;
+    }
+
+    function buscarSaldoParaCuenta(ctaKey) {
+      if (!saldosCloud || !Array.isArray(saldosCloud.saldos)) return null;
+      const k = (ctaKey || '').toString().trim().toUpperCase();
+      if (!k || k === 'S/D' || k === '133-3') return null;
+      return saldosCloud.saldos.find(s => {
+        const apodo = (s.apodo || '').toString().trim().toUpperCase();
+        if (!apodo) return false;
+        if (apodo === k) return true;
+        if (k.length >= 3 && apodo.startsWith(k)) return true;
+        if (apodo === '288' && k.includes('GALICIA')) return true;
+        return false;
+      }) || null;
+    }
+
+    function buscarGastoParaSaldo(cta, gastosMap) {
+      const apodo = (cta.apodo || '').toString().trim().toUpperCase();
+      if (!apodo) return 0;
+      let suma = 0;
+      Object.keys(gastosMap).forEach(k => {
+        if (k === 'S/D' || k === '133-3') return;
+        if (k === apodo || (k.length >= 3 && apodo.startsWith(k)) || (apodo === '288' && k.includes('GALICIA'))) {
+          suma += gastosMap[k];
+        }
+      });
+      return suma;
+    }
+
+    function renderSaldosMovil() {
+      const list = document.getElementById('saldosCardsList');
+      const totalEl = document.getElementById('saldosTotalGeneral');
+      const syncEl = document.getElementById('saldosSyncInfo');
+      if (saldosCloud.hora_actualizacion) {
+        syncEl.textContent = `${saldosCloud.fecha_actualizacion || ''} ${saldosCloud.hora_actualizacion} hs`.trim();
+      } else {
+        syncEl.textContent = 'Sin sincronizar desde PC';
+      }
+
+      if (!saldosCloud.saldos || saldosCloud.saldos.length === 0) {
+        totalEl.textContent = '$0,00';
+        list.innerHTML = `<div class="bg-white rounded-xl p-5 text-center text-xs text-slate-500 border border-slate-200">Todavía no hay saldos subidos a la nube. Actualizá saldos una vez desde la PC para verlos acá.</div>`;
+        return;
+      }
+
+      const gastosMap = obtenerGastosHoyPorCuenta();
+      const umbral = Number(saldosCloud.umbral_minimo) || 250000;
+      let total = 0;
+
+      list.innerHTML = saldosCloud.saldos.map(cta => {
+        const saldoNum = Number(cta.saldo_num) || 0;
+        const sinLectura = !cta.saldo_str || /no detectado|error|sin credenciales/i.test(cta.saldo_str);
+        if (!sinLectura) total += saldoNum;
+
+        const gastoHoy = buscarGastoParaSaldo(cta, gastosMap);
+        const quedaAprox = saldoNum - gastoHoy;
+
+        let border = 'border-emerald-300', badgeCls = 'bg-emerald-100 text-emerald-800', badgeTxt = 'NORMAL';
+        if (sinLectura) { border = 'border-slate-300'; badgeCls = 'bg-slate-100 text-slate-600'; badgeTxt = 'SIN LECTURA'; }
+        else if (saldoNum < 0) { border = 'border-red-400'; badgeCls = 'bg-red-100 text-red-800'; badgeTxt = 'DESCUBIERTO'; }
+        else if (saldoNum < umbral) { border = 'border-amber-400'; badgeCls = 'bg-amber-100 text-amber-800'; badgeTxt = 'SALDO BAJO'; }
+
+        const quedaColor = sinLectura ? 'text-slate-400' : (quedaAprox < 0 ? 'text-red-600' : (quedaAprox < umbral ? 'text-amber-600' : 'text-blue-900'));
+
+        return `
+          <div class="bg-white rounded-2xl p-3.5 border ${border} shadow-sm space-y-2">
+            <div class="flex items-center justify-between">
+              <div>
+                <span class="text-[10px] font-black uppercase text-slate-400">${esc(cta.banco || '')}</span>
+                <div class="text-sm font-black text-slate-900">Cuenta ${esc(cta.apodo || '')}</div>
+              </div>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeCls}">${badgeTxt}</span>
+            </div>
+            <div class="text-xl font-black font-mono text-slate-900">${esc(cta.saldo_str || 'S/D')}</div>
+            <div class="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs font-mono">
+              <div>
+                <div class="text-[10px] font-sans text-slate-400 font-bold uppercase">Total hoy</div>
+                <div class="font-bold text-emerald-700">${fmtPeso(gastoHoy)}</div>
+              </div>
+              <div class="text-right">
+                <div class="text-[10px] font-sans text-slate-400 font-bold uppercase">Restante (aprox)</div>
+                <div class="font-bold ${quedaColor}">${sinLectura ? 'S/D' : fmtPeso(quedaAprox)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      totalEl.textContent = fmtPeso(total);
+    }
+
+    function renderDiaMovil() {
+      const f = fechaDia instanceof Date && !isNaN(fechaDia) ? fechaDia : new Date();
+      const dd = String(f.getDate()).padStart(2, '0');
+      const mm = String(f.getMonth() + 1).padStart(2, '0');
+      const yy = String(f.getFullYear()).slice(-2);
+      document.getElementById('diaFechaBadge').textContent = `${dd}/${mm}/${yy}`;
+
+      let totalPagos = 0, montoTotal = 0;
+      const porCuenta = {};
+      (lotesDia || []).forEach(l => {
+        (l.registros || []).forEach(d => {
+          const imp = parseImporte(d.importe);
+          if (!l.esManual && !d.esGaliciaManual) {
+            totalPagos++;
+            montoTotal += imp;
+          }
+          if (!d.esGaliciaManualUSD) {
+            const k = (d.cuenta || '').toString().trim() || 'S/D';
+            porCuenta[k] = (porCuenta[k] || 0) + imp;
+          }
+        });
+      });
+
+      document.getElementById('diaTotalPagos').textContent = totalPagos;
+      document.getElementById('diaMontoTotal').textContent = fmtPeso(montoTotal);
+
+      const boxCta = document.getElementById('diaPorCuentaBox');
+      const ctas = Object.keys(porCuenta);
+      if (ctas.length === 0) {
+        boxCta.innerHTML = `<div class="text-[11px] text-slate-400 italic">Sin movimientos por cuenta</div>`;
+      } else {
+        const umbral = Number(saldosCloud.umbral_minimo) || 250000;
+        boxCta.innerHTML = `
+          <table class="w-full text-[11px] font-mono">
+            <thead>
+              <tr class="text-[9px] font-sans text-slate-400 uppercase border-b border-slate-100">
+                <th class="text-left py-1">Cta</th>
+                <th class="text-right py-1">Total hoy</th>
+                <th class="text-right py-1">Restante (aprox)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ctas.map(c => {
+                const g = porCuenta[c];
+                const sObj = buscarSaldoParaCuenta(c);
+                let restHtml = `<span class="text-slate-400">S/D</span>`;
+                if (sObj && sObj.saldo_str && !/no detectado|error/i.test(sObj.saldo_str)) {
+                  const r = (Number(sObj.saldo_num) || 0) - g;
+                  const col = r < 0 ? 'text-red-600' : (r < umbral ? 'text-amber-600' : 'text-blue-900');
+                  restHtml = `<span class="${col}">${fmtPeso(r)}</span>`;
+                }
+                return `<tr class="border-b border-slate-50"><td class="py-1 font-bold text-blue-900">${esc(c)}</td><td class="py-1 text-right font-bold text-emerald-700">${fmtPeso(g)}</td><td class="py-1 text-right font-bold">${restHtml}</td></tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        `;
+      }
+
+      const lotesBox = document.getElementById('diaLotesList');
+      if (!lotesDia || lotesDia.length === 0) {
+        lotesBox.innerHTML = `<div class="bg-white rounded-xl p-6 text-center text-xs text-slate-500 border border-slate-200">No tenés lotes cargados en el día.</div>`;
+        return;
+      }
+
+      lotesBox.innerHTML = lotesDia.map(lote => {
+        const sub = (lote.registros || []).reduce((acc, r) => acc + parseImporte(r.importe), 0);
+        const rowsHtml = (lote.registros || []).map(d => {
+          const imp = d.esGaliciaManualUSD ? `US$ ${d.importe}` : `$${d.importe}`;
+          return `
+            <div class="flex items-center justify-between gap-2 py-1.5 border-t border-slate-100 text-xs">
+              <div class="min-w-0">
+                <div class="font-bold text-slate-800 truncate">${esc(d.n1 || '')}</div>
+                <div class="text-[10px] font-mono text-slate-500">${esc(d.cuit || '')} · CTA ${esc(d.cuenta || 'S/D')}</div>
+              </div>
+              <div class="font-mono font-bold text-emerald-700 shrink-0">${esc(imp)}</div>
+            </div>
+          `;
+        }).join('');
+        return `
+          <details class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden" open>
+            <summary class="px-3.5 py-2.5 bg-slate-800 text-white flex items-center justify-between gap-2 cursor-pointer list-none">
+              <span class="font-bold text-xs truncate">${esc(lote.nombre)} (${(lote.registros || []).length})</span>
+              <span class="font-mono font-bold text-xs text-amber-300 shrink-0">${fmtPeso(sub)}</span>
+            </summary>
+            <div class="px-3.5 py-1">${rowsHtml}</div>
+          </details>
+        `;
+      }).join('');
+    }
+
+    function renderHistorialMovilDebounce() {
+      limiteHistorial = 80;
+      clearTimeout(timerDebounce);
+      timerDebounce = setTimeout(renderHistorialMovil, 220);
+    }
+
+    function renderHistorialMovil() {
+      const q = (document.getElementById('histBuscar').value || '').toUpperCase().trim();
+      const rawDesde = document.getElementById('histDesde').value;
+      const rawHasta = document.getElementById('histHasta').value;
+      const objDesde = rawDesde ? new Date(rawDesde + 'T00:00:00') : null;
+      const objHasta = rawHasta ? new Date(rawHasta + 'T23:59:59') : null;
+
+      const filtrados = historial.filter(it => {
+        const dt = parseFechaObj(it.fecha);
+        if (objDesde && dt < objDesde) return false;
+        if (objHasta && dt > objHasta) return false;
+        if (q && !`${it.lote} ${it.cuit} ${it.beneficiario} ${it.importe} ${it.cbu} ${it.cuenta}`.toUpperCase().includes(q)) return false;
+        return true;
+      });
+
+      filtrados.sort((a, b) => parseFechaObj(b.fecha) - parseFechaObj(a.fecha));
+
+      let suma = 0;
+      filtrados.forEach(it => { suma += parseImporte(it.importe); });
+      document.getElementById('histResumenCount').textContent = `${filtrados.length} pago${filtrados.length === 1 ? '' : 's'}`;
+      document.getElementById('histResumenMonto').textContent = fmtPeso(suma);
+
+      const lista = document.getElementById('histLista');
+      if (filtrados.length === 0) {
+        lista.innerHTML = `<div class="bg-white rounded-xl p-6 text-center text-xs text-slate-500 border border-slate-200">No se encontraron pagos.</div>`;
+        return;
+      }
+
+      const visibles = filtrados.slice(0, limiteHistorial);
+      lista.innerHTML = visibles.map(it => {
+        const ctaUp = (it.cuenta || '').toUpperCase();
+        const loteUp = (it.lote || '').toUpperCase();
+        const esGal = ctaUp === '288' || ctaUp.startsWith('133') || ctaUp.includes('GALICIA') || loteUp.includes('GALICIA');
+        const bg = esGal ? 'bg-orange-50 border-orange-200' : 'bg-violet-50 border-violet-200';
+        const imp = String(it.importe || '').startsWith('US$') ? it.importe : `$${it.importe}`;
+        return `
+          <div onclick="abrirDetalleMovil('${esc(it.id)}')" class="${bg} border rounded-xl p-3 shadow-sm active:scale-[0.99] transition cursor-pointer">
+            <div class="flex items-start justify-between gap-2">
+              <div class="font-bold text-xs text-blue-950 leading-snug">${esc(it.beneficiario)}</div>
+              <div class="font-mono font-black text-xs text-emerald-700 shrink-0">${esc(imp)}</div>
+            </div>
+            <div class="flex items-center justify-between text-[11px] font-mono text-slate-600 mt-1">
+              <span>${esc(it.fecha)} · Lote ${esc(it.lote)}</span>
+              <span class="font-bold">CTA ${esc(it.cuenta)}</span>
+            </div>
+          </div>
+        `;
+      }).join('') + (filtrados.length > visibles.length
+        ? `<button onclick="limiteHistorial += 80; renderHistorialMovil();" class="w-full bg-blue-700 text-white font-bold text-xs py-2.5 rounded-xl">Mostrar más (${visibles.length} de ${filtrados.length})</button>`
+        : '');
+    }
+
+    function abrirDetalleMovil(id) {
+      const it = historial.find(x => String(x.id) === String(id));
+      if (!it) return;
+      let quien = 'Sin datos (registro anterior)';
+      if (it.user_id) {
+        if (usuarioActual && String(it.user_id) === String(usuarioActual.id)) {
+          quien = (usuarioActual.email ? usuarioActual.email.split('@')[0] : 'Vos') + ' (vos)';
+        } else {
+          quien = usuariosNombres[String(it.user_id)] || 'Compañero';
+        }
+      }
+      const imp = String(it.importe || '').startsWith('US$') ? it.importe : `$${it.importe}`;
+      const fila = (k, v) => `<div class="flex justify-between gap-3 py-1.5 border-b border-slate-100 text-xs"><span class="text-slate-500">${k}</span><b class="text-right text-slate-900">${esc(v || '-')}</b></div>`;
+      let ov = document.getElementById('modalDetalleMovil');
+      if (ov) ov.remove();
+      ov = document.createElement('div');
+      ov.id = 'modalDetalleMovil';
+      ov.className = 'fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-3';
+      ov.onclick = e => { if (e.target === ov) ov.remove(); };
+      ov.innerHTML = `
+        <div class="bg-white w-full max-w-md rounded-2xl p-4 shadow-2xl space-y-2">
+          <div class="font-black text-sm text-blue-900">📄 Detalle del pago</div>
+          ${fila('Beneficiario', it.beneficiario)}
+          ${fila('Importe', imp)}
+          ${fila('Fecha', it.fecha)}
+          ${fila('Lote', it.lote)}
+          ${fila('CUIT', it.cuit)}
+          ${fila('CBU', it.cbu)}
+          ${fila('Cuenta', it.cuenta)}
+          ${fila('👤 Cargado por', quien)}
+          <button onclick="document.getElementById('modalDetalleMovil').remove()" class="w-full mt-2 bg-slate-800 text-white font-bold py-2.5 rounded-xl text-xs">Cerrar</button>
+        </div>
+      `;
+      document.body.appendChild(ov);
+    }
+
+    (async function init() {
+      const { data } = await sb.auth.getSession();
+      if (data && data.session && data.session.user) {
+        usuarioActual = data.session.user;
+        mostrarAppMovil();
+      }
+    })();
+  </script>
+</body>
+</html>

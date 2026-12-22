@@ -4931,6 +4931,31 @@
       return `${signo} ${absStr}`;
     }
 
+    async function subirSaldosASupabase(state) {
+      if (!supabaseClient || !supabaseUser || !state || !Array.isArray(state.saldos) || state.saldos.length === 0) return;
+      try {
+        await supabaseClient.from('historial_pagos').upsert([{
+          id: '__SISTEMA_SALDOS_ACTUALES__',
+          user_id: supabaseUser.id,
+          fecha: String(state.fecha_actualizacion || ''),
+          lote: 'SALDOS',
+          cuit: String(state.hora_actualizacion || ''),
+          beneficiario: JSON.stringify({
+            saldos: state.saldos,
+            hora_actualizacion: state.hora_actualizacion || '',
+            fecha_actualizacion: state.fecha_actualizacion || '',
+            umbral_minimo: Number(state.umbral_minimo) || 250000
+          }),
+          importe: '0,00',
+          cbu: '',
+          cuenta: 'SYS',
+          updated_at: new Date().toISOString()
+        }], { onConflict: 'id' });
+      } catch (e) {
+        console.warn('No se pudo subir saldos a Supabase:', e);
+      }
+    }
+
     function renderSaldosCards() {
       const grid = document.getElementById('saldosCardsGrid');
       const badgeSync = document.getElementById('saldosLastSyncBadge');
@@ -5139,6 +5164,7 @@
           error_galicia: data.error_galicia || null
         };
         localStorage.setItem(SALDOS_STORAGE_KEY, JSON.stringify(saldosState));
+        subirSaldosASupabase(saldosState);
         renderSaldosCards();
       } catch (err) {
         const msg = (err && err.message) ? err.message : String(err);
